@@ -17,9 +17,10 @@
 // cycle is then exactly a loop Obsidian could not finish rendering: A embeds a
 // section of B that embeds A, but A embedding a section of B whose OTHER
 // section embeds A is no loop, and is not reported. Only Markdown targets make
-// edges (an image or a PDF embed is not a note). Embeds inside code fences and
-// inline code are not embeds. A target that resolves to no note, or to more
-// than one (an ambiguous basename), makes no edge: dangling links are another
+// edges (an image or a PDF embed is not a note). Embeds inside code (fenced,
+// also in a callout, or inline) and inside comments (`%% %%`, `<!-- -->`) are
+// not embeds. A link resolves the way Obsidian picks a note (see makeResolver);
+// a target that resolves to no note makes no edge: dangling links are another
 // check's subject.
 //
 // REDIRECTS. A redirect is a note that sends its reader to another note. How a
@@ -35,10 +36,14 @@
 // A note's first match, in that order, is its one redirect edge. A redirect
 // to a heading of another note is a redirect to that note.
 //
-// KEYS. One finding per cycle, never per member, keyed on the cycle as a set:
-// `target` is its smallest member (by code point), `kind` all its members,
-// sorted, joined by " -> ". So the key does not depend on traversal order, and
-// a cycle found again on the next run carries.
+// KEYS. One finding per group of nodes that loop together (a strongly
+// connected component: every node in it reaches every other), never per member
+// and never per elementary loop, keyed on the group as a set: `target` is its
+// smallest member (by code point), `kind` all its members, sorted, joined by
+// " -> ". So the key does not depend on traversal order, and a group found again
+// on the next run carries. A note that joins a group (a new loop through one of
+// its members) changes the group, so the old key clears and the larger group is
+// NEW: the loop it reports really did grow.
 
 import { stripLeadingFrontmatter } from "@vault-mcp/core";
 import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
@@ -65,26 +70,56 @@ export const NO_REDIRECTS: RedirectRules = Object.freeze({ keys: [], types: [], 
 
 // ── note resolution ────────────────────────────────────────────────────────────
 
-/** Resolve a link's note part as Obsidian does for a unique match: an exact path (with or without `.md`), else a unique path ending, else a unique basename. Case-insensitive. Undefined when nothing, or more than one note, matches. */
-export function makeResolver(paths: string[]): (link: string) => string | undefined {
-  const notes = paths.filter((p) => p.toLowerCase().endsWith(".md"));
-  const byLower = new Map<string, string[]>();
+/** The part of a path after its last `/`. */
+function base(p: string): string {
+  const i = p.lastIndexOf("/");
+  return i < 0 ? p : p.slice(i + 1);
+}
+
+function dir(p: string): string {
+  const i = p.lastIndexOf("/");
+  return i < 0 ? "" : p.slice(0, i);
+}
+
+/**
+ * Resolve a link's note part the way Obsidian picks a note, case-insensitive:
+ *   1. an exact vault path (with or without `.md`);
+ *   2. else every note whose path ends with the link (a bare name is a path ending too);
+ *      of those, the one in the linking note's own folder, else the one with the
+ *      shortest path, else the first by path. This is Obsidian's order as observed
+ *      (same folder first, then nearest the root); when Obsidian would break a
+ *      remaining tie differently, a cycle can be reported on the other copy.
+ * Undefined when no note matches. Only `.md` paths are notes, and paths under a
+ * dot folder are not in the vault Obsidian shows, so they never win a link.
+ */
+export function makeResolver(paths: string[]): (link: string, from?: string) => string | undefined {
+  const notes = paths.filter((p) => p.toLowerCase().endsWith(".md") && !p.split("/").some((seg) => seg.startsWith(".")));
+  const byPath = new Map<string, string>();
+  const byBase = new Map<string, string[]>();
   for (const p of notes) {
-    const k = p.toLowerCase();
-    byLower.set(k, [...(byLower.get(k) ?? []), p]);
+    const lp = p.toLowerCase();
+    if (!byPath.has(lp)) byPath.set(lp, p);
+    const b = base(lp);
+    byBase.set(b, [...(byBase.get(b) ?? []), p]);
   }
-  return (link: string) => {
-    let t = link.trim().replace(/\\/g, "/");
+  return (link: string, from?: string) => {
+    let t = link.trim();
     if (t === "") return undefined;
     if (t.startsWith("/")) t = t.slice(1);
-    const withMd = (t.toLowerCase().endsWith(".md") ? t : `${t}.md`).toLowerCase();
-    const exact = byLower.get(withMd);
-    if (exact && exact.length === 1) return exact[0];
-    const suffix = notes.filter((p) => {
+    const want = (t.toLowerCase().endsWith(".md") ? t : `${t}.md`).toLowerCase();
+    const exact = byPath.get(want);
+    if (exact) return exact;
+    const cands = (byBase.get(base(want)) ?? []).filter((p) => {
       const lp = p.toLowerCase();
-      return lp === withMd || lp.endsWith(`/${withMd}`);
+      return lp === want || lp.endsWith(`/${want}`);
     });
-    return suffix.length === 1 ? suffix[0] : undefined;
+    if (cands.length === 0) return undefined;
+    if (cands.length === 1) return cands[0];
+    if (from !== undefined) {
+      const here = cands.filter((p) => dir(p) === dir(from));
+      if (here.length === 1) return here[0];
+    }
+    return [...cands].sort((x, y) => x.length - y.length || (x < y ? -1 : x > y ? 1 : 0))[0];
   };
 }
 
@@ -93,28 +128,89 @@ export function makeResolver(paths: string[]): (link: string) => string | undefi
 interface BodyLine {
   /** The line as written. */
   text: string;
-  /** The line with code (fenced and inline) blanked out, for link scanning. */
+  /** The line with code and comments blanked out, for link scanning. */
   scan: string;
 }
 
-/** The body's lines (frontmatter removed), each with its code blanked, so an embed inside code is not an embed. */
+/** A line's blockquote and callout markers (`> `, `>> `), which a fence inside a callout sits behind. */
+function quotePrefix(line: string): string {
+  const m = line.match(/^(\s*>)+\s?/);
+  return m ? m[0] : "";
+}
+
+/**
+ * The body's lines (frontmatter removed), each with what is not rendered as text
+ * blanked: fenced code (also inside a callout or quote), inline code spans of any
+ * number of backticks, Obsidian comments (`%% … %%`) and HTML comments
+ * (`<!-- … -->`), each on one line or across lines. An embed in any of them is
+ * not an embed. Blanking keeps every column, so line numbers stay true.
+ */
 function bodyLines(text: string): BodyLine[] {
   const body = stripLeadingFrontmatter(text).replace(/\r\n?/g, "\n");
   const out: BodyLine[] = [];
   let fence: string | null = null;
+  let comment: "%%" | "-->" | null = null;
+  const blank = (s: string) => " ".repeat(s.length);
   for (const line of body.split("\n")) {
-    const m = line.match(/^\s*(`{3,}|~{3,})/);
+    const q = quotePrefix(line);
+    const rest = line.slice(q.length);
+    const m = rest.match(/^\s*(`{3,}|~{3,})/);
     if (fence !== null) {
       if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
       out.push({ text: line, scan: "" });
       continue;
     }
-    if (m) {
+    if (comment === null && m) {
       fence = m[1];
       out.push({ text: line, scan: "" });
       continue;
     }
-    out.push({ text: line, scan: line.replace(/`[^`]*`/g, (s) => " ".repeat(s.length)) });
+    // Walk the line once, blanking code spans and comments, and carrying an open comment to the next line.
+    let scan = "";
+    let i = 0;
+    while (i < line.length) {
+      if (comment !== null) {
+        const end = line.indexOf(comment, i);
+        if (end < 0) {
+          scan += blank(line.slice(i));
+          i = line.length;
+          break;
+        }
+        scan += blank(line.slice(i, end + comment.length));
+        i = end + comment.length;
+        comment = null;
+        continue;
+      }
+      if (line.startsWith("%%", i)) {
+        comment = "%%";
+        scan += "  ";
+        i += 2;
+        continue;
+      }
+      if (line.startsWith("<!--", i)) {
+        comment = "-->";
+        scan += "    ";
+        i += 4;
+        continue;
+      }
+      if (line[i] === "`") {
+        let n = 0;
+        while (line[i + n] === "`") n++;
+        const ticks = "`".repeat(n);
+        const close = line.indexOf(ticks, i + n);
+        if (close >= 0) {
+          scan += blank(line.slice(i, close + n));
+          i = close + n;
+          continue;
+        }
+        scan += line.slice(i, i + n);
+        i += n;
+        continue;
+      }
+      scan += line[i];
+      i++;
+    }
+    out.push({ text: line, scan });
   }
   return out;
 }
@@ -145,20 +241,49 @@ function headings(lines: BodyLine[]): Heading[] {
   return hs;
 }
 
-/** The lines of the block that carries `^id`: its paragraph (or, on a list item, that item's line). */
+function indentOf(s: string): number {
+  return s.match(/^[ \t]*/)![0].replace(/\t/g, "    ").length;
+}
+
+/**
+ * The lines of the block that `^id` names:
+ *   - on a list item, the item and its nested children (lines indented deeper, to the next line that is not);
+ *   - on a line holding only `^id`, the block just above it (a table, a quote or callout, a paragraph), past one blank line;
+ *   - else the paragraph the id ends.
+ */
 function blockRange(lines: BodyLine[], id: string): [number, number] | undefined {
   const re = new RegExp(`(^|\\s)\\^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
   const at = lines.findIndex((l) => re.test(l.scan));
   if (at < 0) return undefined;
-  if (/^\s*([-*+]|\d+[.)])\s/.test(lines[at].scan)) return [at, at];
+  const stop = (i: number) => lines[i].scan.trim() === "" || /^#{1,6}\s/.test(lines[i].scan);
+  if (lines[at].scan.trim() === `^${id}`) {
+    let e = at - 1;
+    if (e >= 0 && lines[e].scan.trim() === "") e--;
+    if (e < 0 || stop(e)) return [at, at];
+    let s = e;
+    while (s > 0 && !stop(s - 1)) s--;
+    return [s, at];
+  }
+  const body = lines[at].scan.replace(/^(\s*>)+\s?/, "");
+  if (/^\s*([-*+]|\d+[.)])\s/.test(body)) {
+    const ind = indentOf(lines[at].scan);
+    let e = at;
+    while (e + 1 < lines.length && lines[e + 1].scan.trim() !== "" && indentOf(lines[e + 1].scan) > ind) e++;
+    return [at, e];
+  }
   let s = at;
-  while (s > 0 && lines[s - 1].scan.trim() !== "" && !/^#{1,6}\s/.test(lines[s - 1].scan)) s--;
+  while (s > 0 && !stop(s - 1)) s--;
   return [s, at];
 }
 
-/** Normalise a heading for matching: Obsidian matches heading links without regard to case or runs of spaces. */
+/**
+ * Normalise a heading for matching. Obsidian matches a heading link without
+ * regard to case or runs of spaces, and a link cannot hold the characters it
+ * drops when it writes a heading link (`#`, `|`, `^`, `:`, `%`, `[`, `]`), so
+ * those are dropped on both sides.
+ */
 function headingKey(t: string): string {
-  return t.replace(/\s+/g, " ").trim().toLowerCase();
+  return t.replace(/[#|^:%[\]]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 interface Embed {
@@ -175,7 +300,8 @@ function embeds(lines: BodyLine[]): Embed[] {
   const out: Embed[] = [];
   lines.forEach((l, i) => {
     for (const m of l.scan.matchAll(EMBED)) {
-      const inner = m[1].split("|")[0];
+      // `\|` is the alias bar inside a table cell.
+      const inner = m[1].replace(/\\\|/g, "|").split("|")[0];
       const hash = inner.indexOf("#");
       const note = hash < 0 ? inner : inner.slice(0, hash);
       let frag = hash < 0 ? "" : inner.slice(hash + 1);
@@ -261,11 +387,11 @@ function cmp(a: string, b: string): number {
 }
 
 /** The transclusion graph: an edge from every node containing an embed to the node it shows. */
-export function transclusionEdges(sources: SourceFile[], resolve: (link: string) => string | undefined): Map<string, Set<string>> {
+export function transclusionEdges(sources: SourceFile[], resolve: (link: string, from?: string) => string | undefined, cache?: Map<string, BodyLine[]>): Map<string, Set<string>> {
   const info = new Map<string, NoteInfo>();
   const raw: { from: string; embed: Embed }[] = [];
   for (const s of sources) {
-    const lines = bodyLines(s.text);
+    const lines = cache?.get(s.path) ?? bodyLines(s.text);
     info.set(s.path, { lines, heads: headings(lines) });
     for (const e of embeds(lines)) raw.push({ from: s.path, embed: e });
   }
@@ -274,7 +400,7 @@ export function transclusionEdges(sources: SourceFile[], resolve: (link: string)
   const resolved: { from: string; line: number; to: Target }[] = [];
   const targetsByNote = new Map<string, Target[]>();
   for (const { from, embed } of raw) {
-    const path = embed.note === "" ? from : resolve(embed.note);
+    const path = embed.note === "" ? from : resolve(embed.note, from);
     if (path === undefined) continue;
     const ni = info.get(path);
     if (!ni) continue; // a Markdown path outside the scanned sources: no body to follow
@@ -322,7 +448,8 @@ export function redirectEdges(
   sources: SourceFile[],
   notes: VaultSnapshot["notes"],
   rules: RedirectRules,
-  resolve: (link: string) => string | undefined,
+  resolve: (link: string, from?: string) => string | undefined,
+  cache?: Map<string, BodyLine[]>,
 ): Map<string, Set<string>> {
   const edges = new Map<string, Set<string>>();
   if (rules.keys.length === 0 && rules.types.length === 0 && rules.patterns.length === 0) return edges;
@@ -337,6 +464,7 @@ export function redirectEdges(
   };
   for (const s of sources) {
     const front = fm.get(s.path) ?? null;
+    const lines = cache?.get(s.path) ?? bodyLines(s.text);
     let link: string | undefined;
     for (const k of rules.keys) {
       if (front && k in front) link = linkInner(front[k]);
@@ -345,7 +473,7 @@ export function redirectEdges(
     if (!link && front && rules.types.length) {
       const types = Array.isArray(front.type) ? front.type : [front.type];
       if (types.some((t) => typeof t === "string" && rules.types.includes(t.trim()))) {
-        for (const l of bodyLines(s.text)) {
+        for (const l of lines) {
           const m = l.scan.match(/(?<!!)\[\[([^\]]+?)\]\]/);
           if (m) {
             link = linkInner(`[[${m[1]}]]`);
@@ -355,7 +483,7 @@ export function redirectEdges(
       }
     }
     if (!link && patterns.length) {
-      outer: for (const l of bodyLines(s.text)) {
+      outer: for (const l of lines) {
         for (const re of patterns) {
           const m = l.scan.match(re);
           if (m && m[1]) {
@@ -366,7 +494,7 @@ export function redirectEdges(
       }
     }
     if (!link) continue;
-    const to = resolve(link);
+    const to = resolve(link, s.path);
     if (to === undefined) continue;
     edges.set(s.path, new Set([to]));
   }
@@ -378,6 +506,8 @@ export function redirectPatternErrors(patterns: string[]): string[] {
   const errs: string[] = [];
   for (const p of patterns) {
     try {
+      new RegExp(p);
+      // Compiled, so `p|` compiles too; matching it on "" counts the pattern's groups.
       const n = new RegExp(`${p}|`).exec("")!.length - 1;
       if (n < 1) errs.push(`redirect pattern ${JSON.stringify(p)} has no capture group for the target`);
     } catch (e) {
@@ -395,6 +525,8 @@ export function cyclesPack(rules: RedirectRules = NO_REDIRECTS): RulePack {
       if (bad.length) throw new Error(bad.join("; "));
       const sources = requireSources(snapshot, CYCLES_PACK_ID).filter((s) => !hasDotOrTrashSegment(s.path));
       const resolve = makeResolver(snapshot.paths);
+      // Each body is split and scanned once, for both graphs.
+      const cache = new Map(sources.map((src) => [src.path, bodyLines(src.text)] as const));
       const out: Finding[] = [];
       const emit = (check: keyof typeof CYCLES_META, comp: string[], what: string) => {
         const members = [...comp].sort(cmp);
@@ -411,8 +543,8 @@ export function cyclesPack(rules: RedirectRules = NO_REDIRECTS): RulePack {
           ),
         );
       };
-      for (const comp of cyclicComponents(transclusionEdges(sources, resolve))) emit("transclusion_cycle", comp, "transclusion");
-      for (const comp of cyclicComponents(redirectEdges(sources, snapshot.notes, rules, resolve))) emit("redirect_cycle", comp, "redirect");
+      for (const comp of cyclicComponents(transclusionEdges(sources, resolve, cache))) emit("transclusion_cycle", comp, "transclusion");
+      for (const comp of cyclicComponents(redirectEdges(sources, snapshot.notes, rules, resolve, cache))) emit("redirect_cycle", comp, "redirect");
       return out;
     },
   };

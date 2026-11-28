@@ -102,9 +102,51 @@ describe("transclusion cycles", () => {
     assert.equal(run({ "A.md": "![[B|shown]]\n", "B.md": "![[A]]\n" }).length, 1);
   });
 
-  test("an ambiguous basename makes no edge (another check reports it)", () => {
-    const fs = run({ "A.md": "![[B]]\n", "x/B.md": "![[A]]\n", "y/B.md": "![[A]]\n" });
-    assert.deepEqual(fs, []);
+  test("a name two notes share resolves as Obsidian picks: the linking note's own folder first (#666 review 1)", () => {
+    const fs = run({ "d/A.md": "![[B]]\n", "d/B.md": "![[A]]\n", "e/B.md": "text\n" });
+    assert.deepEqual(keys(fs), ["link_cycles|transclusion_cycle|d/A.md|d/A.md -> d/B.md"]);
+  });
+
+  test("a shared name outside the linking note's folder goes to the shortest path, then the first by path", () => {
+    assert.deepEqual(keys(run({ "A.md": "![[B]]\n", "B.md": "![[A]]\n", "deep/er/B.md": "text\n" })), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md"]);
+    assert.deepEqual(keys(run({ "A.md": "![[B]]\n", "x/B.md": "![[A]]\n", "y/B.md": "text\n" })), ["link_cycles|transclusion_cycle|A.md|A.md -> x/B.md"]);
+  });
+
+  test("a note under a dot folder never wins a link", () => {
+    const fs = run({ "A.md": "![[B]]\n", "B.md": "![[A]]\n", ".hidden/B.md": "x\n" });
+    assert.equal(fs.length, 1);
+  });
+
+  test("an embed inside a comment is not an embed (#666 review 1)", () => {
+    for (const a of ["%% ![[B]] %%\n", "<!-- ![[B]] -->\n", "%%\n![[B]]\n%%\n", "<!--\n![[B]]\n-->\n"]) {
+      assert.deepEqual(run({ "A.md": a, "B.md": "![[A]]\n" }), [], JSON.stringify(a));
+    }
+    assert.equal(run({ "A.md": "%% note %% ![[B]]\n", "B.md": "![[A]]\n" }).length, 1, "text after a closed comment still counts");
+  });
+
+  test("a fence inside a callout and a double-backtick span are code", () => {
+    assert.deepEqual(run({ "A.md": "> [!example]\n> ```\n> ![[B]]\n> ```\n", "B.md": "![[A]]\n" }), []);
+    assert.deepEqual(run({ "A.md": "Write ``![[B]]`` to embed.\n", "B.md": "![[A]]\n" }), []);
+  });
+
+  test("the table form ![[Note\\|alias]] resolves", () => {
+    assert.equal(run({ "A.md": "| ![[B\\|b]] |\n", "B.md": "![[A]]\n" }).length, 1);
+  });
+
+  test("a heading link matches a heading with punctuation Obsidian drops", () => {
+    const fs = run({ "A.md": "![[B#Rule 1 Scope]]\n", "B.md": "## Rule 1: Scope\n\n![[A]]\n" });
+    assert.equal(fs.length, 1);
+  });
+
+  test("a block id on a list item covers its nested children", () => {
+    const fs = run({ "A.md": "![[B#^x]]\n", "B.md": "- item ^x\n  - child ![[A]]\n- other\n" });
+    assert.equal(fs.length, 1);
+    assert.deepEqual(run({ "A.md": "![[B#^x]]\n", "B.md": "- item ^x\n- sibling ![[A]]\n" }), [], "a sibling is not a child");
+  });
+
+  test("a standalone block id names the block above it", () => {
+    assert.equal(run({ "A.md": "![[B#^q]]\n", "B.md": "> quote ![[A]]\n\n^q\n" }).length, 1);
+    assert.equal(run({ "A.md": "![[B#^t]]\n", "B.md": "| a | b |\n| - | - |\n| ![[A]] | x |\n\n^t\n" }).length, 1);
   });
 
   test("a path link resolves to its note", () => {
@@ -166,6 +208,8 @@ describe("redirect cycles", () => {
     assert.equal(fs[0].disposition, "failed");
     const noGroup = runEngine([cyclesPack({ keys: [], types: [], patterns: ["Superseded"] })], snap({ "A.md": "x\n" }));
     assert.match(noGroup[0].detail, /no capture group/);
+    const trailing = runEngine([cyclesPack({ keys: [], types: [], patterns: ["(x)\\"] })], snap({ "A.md": "x\n" }));
+    assert.match(trailing[0].detail, /not a valid regular expression/, "a pattern ending in a backslash is invalid, not group-less");
   });
 });
 
@@ -175,10 +219,19 @@ describe("helpers", () => {
     assert.equal(r("One"), "a/One.md");
     assert.equal(r("a/One.md"), "a/One.md");
     assert.equal(r("one"), "a/One.md", "case does not matter");
-    assert.equal(r("Two"), undefined, "two notes named Two");
+    assert.equal(r("Two"), "b/Two.md", "two notes named Two, the same length: the first by path");
+    assert.equal(r("Two", "c/Here.md"), "c/Two.md", "the linking note's own folder wins");
     assert.equal(r("b/Two"), "b/Two.md");
     assert.equal(r("Img"), undefined, "not a note");
     assert.equal(r("Nope"), undefined);
+  });
+
+  test("the resolver is fast on a large vault: one map lookup per link", () => {
+    const paths = Array.from({ length: 25000 }, (_, i) => `f${i % 50}/Note ${i}.md`);
+    const r = makeResolver(paths);
+    const t0 = Date.now();
+    for (let i = 0; i < 5000; i++) r(`Note ${i}`);
+    assert.ok(Date.now() - t0 < 1500, `5000 lookups took ${Date.now() - t0} ms`);
   });
 
   test("cyclicComponents: components of two or more, and self-loops, and nothing else", () => {
