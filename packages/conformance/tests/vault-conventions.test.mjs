@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { deadConventionPaths, CONVENTION_PACKS, LEGACY_CONVENTIONS_SEED, EMPTY_VAULT_CONVENTIONS, resolveConventions, conventionsFromEnv, SCALAR_CONVENTION_KEYS, LIST_CONVENTION_KEYS } from "../src/kernel/vault-conventions.ts";
+import { deadConventionPaths, CONVENTION_PACKS, LEGACY_CONVENTIONS_SEED, EMPTY_VAULT_CONVENTIONS, resolveConventions, conventionsFromEnv, SCALAR_CONVENTION_KEYS, LIST_CONVENTION_KEYS, REDIRECT_CONVENTION_KEYS } from "../src/kernel/vault-conventions.ts";
 
 const conv = {
   registriesRoot: "Sys/Registries",
@@ -71,7 +71,8 @@ describe("deadConventionPaths", () => {
     // structure.ts reads conv.registriesRoot (blueprint registry) and conv.ungovernedRoots; drift.ts reads conv.systemRoot and nothing else (#412).
     // baselineRel (#493) is read by the debt/drift sources and the CLI, not by a pack: it feeds none.
     // fileclassesRoot feeds the shape pack alone (2026-10-15).
-    assert.deepEqual(CONVENTION_PACKS, { registriesRoot: ["conformance_check"], systemRoot: ["drift_audit"], fileclassesRoot: ["shape"], ungovernedRoots: ["conformance_check"], baselineRel: [] });
+    // The redirect rules (#663) feed link_cycles through the CLI, never dead, so they name no pack here.
+    assert.deepEqual(CONVENTION_PACKS, { registriesRoot: ["conformance_check"], systemRoot: ["drift_audit"], fileclassesRoot: ["shape"], ungovernedRoots: ["conformance_check"], baselineRel: [], redirectKeys: [], redirectTypes: [], redirectPatterns: [] });
     const HERE = path.dirname(fileURLToPath(import.meta.url));
     const read = (rel) => fs.readFileSync(path.join(HERE, "..", "src", "kernel", "packs", rel), "utf8");
     const drift = read("drift.ts"), structure = read("structure.ts"), shape = read("shape.ts");
@@ -92,7 +93,7 @@ describe("deadConventionPaths", () => {
     }
     // A data.json that still carries them (written by a build before #412) coerces to the record: the stale keys are dropped, not kept (baselineRel, absent here, coerces to "").
     const stale = { ...conv, artifactsRoot: "Sys/Artifacts", pluginStackPath: "Sys/Plugin stack.md", uidExemptPaths: ["Sys/T/Daily.md"] };
-    assert.deepEqual(resolveConventions(stale), { ...conv, baselineRel: "" });
+    assert.deepEqual(resolveConventions(stale), { ...conv, baselineRel: "", redirectKeys: [], redirectTypes: [], redirectPatterns: [] });
   });
 });
 
@@ -102,7 +103,7 @@ describe("#403 — EMPTY is what ships; blank scalar = dead, empty list = none; 
     assert.deepEqual(dead.map((d) => d.key).sort(), [...SCALAR_CONVENTION_KEYS].sort());
     assert.deepEqual([...SCALAR_CONVENTION_KEYS].sort(), ["fileclassesRoot", "registriesRoot", "systemRoot"]);
     assert.ok(dead.every((d) => d.path === ""));
-    assert.deepEqual([...SCALAR_CONVENTION_KEYS, ...LIST_CONVENTION_KEYS, "baselineRel"].sort(), Object.keys(EMPTY_VAULT_CONVENTIONS).sort(), "the two key lists cover the record exactly, beside baselineRel (#493)");
+    assert.deepEqual([...SCALAR_CONVENTION_KEYS, ...LIST_CONVENTION_KEYS, ...REDIRECT_CONVENTION_KEYS, "baselineRel"].sort(), Object.keys(EMPTY_VAULT_CONVENTIONS).sort(), "the key lists cover the record exactly, beside baselineRel (#493)");
     assert.ok(![...SCALAR_CONVENTION_KEYS, ...LIST_CONVENTION_KEYS].includes("baselineRel"), "baselineRel is in neither list: a blank one is none configured, not a dead convention");
   });
 

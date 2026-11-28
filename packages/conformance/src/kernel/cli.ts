@@ -24,7 +24,7 @@ import { buildSnapshot, DEFAULT_SKIP, type SkippedTerritory } from "./snapshot.j
 import { envAliased } from "@vault-mcp/core";
 import { intendedRealPath, sameFile, isInside } from "./path-identity.js";
 import { runEngine, ENGINE_ID, ENGINE_META } from "./engine.js";
-import { vocabPack, schemePack, structurePack, portPack, stePack, driftPack, shapePack } from "./packs/index.js";
+import { vocabPack, schemePack, structurePack, portPack, stePack, driftPack, shapePack, cyclesPack } from "./packs/index.js";
 import { conventionsOnLoad, conventionsFromHostData } from "./conventions-policy.js";
 import { conventionsFromEnv, deadConventionPaths, CONVENTION_PACKS, CONVENTIONS_ENV, type DeadConvention, type VaultConventions } from "./vault-conventions.js";
 import { parseBaseline, renderBaseline, ratchet, type RatchetResult } from "./ratchet.js";
@@ -144,6 +144,16 @@ export async function runConformance(opts: RunOpts): Promise<RunResult> {
   // debt is then refused by the coverage check below, never read as CLEARED.
   const schemeInstances = makeRegistry(opts.schemes).instances();
   if (schemeInstances.length > 0) packs.push(schemePack(schemeInstances));
+  // The cycle pack (#663): transclusion cycles always, redirect cycles only
+  // where the conventions say what a redirect is. It reads no folder
+  // convention, so it runs whether or not the legacy packs do.
+  packs.push(
+    cyclesPack({
+      keys: opts.conventions.redirectKeys ?? [],
+      types: opts.conventions.redirectTypes ?? [],
+      patterns: opts.conventions.redirectPatterns ?? [],
+    }),
+  );
   // ported legacy checks: native packs over the snapshot's raw sources,
   // blueprint listing, and config/existence inputs (conformance_check /
   // port_lint / ste_lint / drift_audit — the full legacy rail, all in TS).

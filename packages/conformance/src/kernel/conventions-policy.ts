@@ -134,7 +134,7 @@ export function conventionsFromHostData(
   return override ? { ...empty, baselineRel: override } : empty;
 }
 
-export type ConventionFieldKind = "path" | "paths";
+export type ConventionFieldKind = "path" | "paths" | "lines";
 
 export interface ConventionField {
   key: keyof VaultConventions;
@@ -152,6 +152,9 @@ export const CONVENTION_FIELDS: readonly ConventionField[] = [
   { key: "systemRoot", label: "System root", kind: "path", help: "The governed system spine's root folder (the drift check's category-number scan). Feeds drift_audit. Blank = not measured." },
   { key: "fileclassesRoot", label: "Fileclasses folder", kind: "path", help: "The Fileclass class-notes folder. The shape check reads each class's ## Shape or ## Template fence from here and reports typed notes missing a required heading, headings out of order, and a type that names no class. Feeds shape. Blank = not measured." },
   { key: "ungovernedRoots", label: "Ungoverned roots", kind: "paths", help: "One folder per line the structure check never treats as governed content. Empty = everything under the root is governed." },
+  { key: "redirectKeys", label: "Redirect keys", kind: "lines", help: "One frontmatter key per line whose value links to the note a redirect sends its reader to. Feeds link_cycles' redirect check. Empty = no key marks a redirect." },
+  { key: "redirectTypes", label: "Redirect types", kind: "lines", help: "One type value per line that makes a note a redirect stub; its target is the first wikilink in its body. Feeds link_cycles' redirect check. Empty = none." },
+  { key: "redirectPatterns", label: "Redirect patterns", kind: "lines", help: "One regular expression per line, run over each body line; its first capture group is the target link (for example a 'Superseded by [[…]]' callout). Feeds link_cycles' redirect check. Empty = none. A pattern that does not compile, or has no capture group, makes the pack fail loudly." },
   { key: "baselineRel", label: "Conformance baseline note", kind: "path", help: "The accepted-debt baseline note (vault-relative path, ending in .md), read by the conformance debt tools and the Drift pane on every run. Blank = no baseline configured (unless the GOVERNOR_BASELINE_REL environment variable names one): the debt tools and the drift pane refuse until it is set." },
 ];
 
@@ -159,7 +162,9 @@ export const CONVENTION_FIELDS: readonly ConventionField[] = [
  *  operator typed: a `path` field's text trimmed, a `paths` field's lines
  *  trimmed and blanks dropped. Pure, so the tab's commit rule is pinned. */
 export function conventionFieldValue(field: ConventionField, raw: string): string | string[] {
-  return field.kind === "path" ? raw.trim() : raw.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (field.kind === "path") return raw.trim();
+  if (field.kind === "lines" && field.key === "redirectPatterns") return raw.split("\n").filter((l) => l.trim() !== "");
+  return raw.split("\n").map((l) => l.trim()).filter(Boolean);
 }
 
 /** The record the settings tab STORES after one field loses focus: the

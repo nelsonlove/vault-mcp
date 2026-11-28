@@ -1,0 +1,229 @@
+/**
+ * conformance-cycles-pack.test.mjs — #663 part 2: transclusion cycles and
+ * redirect cycles are reported; a plain pair of notes that link to each other
+ * is not (a semantic cycle is allowed).
+ */
+
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import { cyclesPack, CYCLES_PACK_ID, makeResolver, cyclicComponents } from "../src/kernel/packs/cycles.ts";
+import { findingKey, FINDING_CLASSES } from "../src/kernel/finding.ts";
+import { runEngine, ENGINE_ID } from "../src/kernel/engine.ts";
+
+/** A snapshot from { path: text } (frontmatter parsed only for `type` and simple `key: value` lines, enough for these tests). */
+function snap(files) {
+  const sources = Object.entries(files).map(([path, text]) => ({ path, text }));
+  const notes = sources.map(({ path, text }) => {
+    const m = text.match(/^---\n([\s\S]*?)\n---\n/);
+    const frontmatter = {};
+    if (m) for (const line of m[1].split("\n")) {
+      const kv = line.match(/^([A-Za-z_-]+):\s*(.*)$/);
+      if (kv) frontmatter[kv[1]] = kv[2].replace(/^"(.*)"$/, "$1");
+    }
+    return { path, frontmatter };
+  });
+  return { notes, paths: Object.keys(files), sources };
+}
+
+const run = (files, rules) => cyclesPack(rules).run(snap(files));
+const keys = (fs) => fs.map(findingKey).sort();
+
+describe("transclusion cycles", () => {
+  test("two notes that embed each other are one cycle, keyed on the set", () => {
+    const fs = run({ "A.md": "![[B]]\n", "B.md": "![[A]]\n" });
+    assert.deepEqual(keys(fs), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md"]);
+    const [f] = fs;
+    assert.equal(f.class, "reference");
+    assert.equal(f.severity, "error");
+    assert.equal(f.disposition, "nonconforming");
+    assert.ok(f.basis.length > 0);
+    assert.ok(FINDING_CLASSES.includes(f.class));
+  });
+
+  test("two notes that only LINK to each other are no finding (a semantic cycle is allowed)", () => {
+    assert.deepEqual(run({ "A.md": "See [[B]].\n", "B.md": "See [[A]].\n" }), []);
+  });
+
+  test("a note that embeds itself is a cycle of one", () => {
+    assert.deepEqual(keys(run({ "A.md": "Intro\n\n![[A]]\n" })), ["link_cycles|transclusion_cycle|A.md|A.md"]);
+  });
+
+  test("a longer loop is one finding with every member", () => {
+    const fs = run({ "C.md": "![[A]]\n", "A.md": "![[B]]\n", "B.md": "![[C]]\n", "D.md": "![[A]]\n" });
+    assert.deepEqual(keys(fs), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md -> C.md"], "D only feeds the loop and is not in it");
+  });
+
+  test("the key does not depend on the order the notes are read in", () => {
+    const files = { "A.md": "![[B]]\n", "B.md": "![[C]]\n", "C.md": "![[A]]\n" };
+    const reversed = Object.fromEntries(Object.entries(files).reverse());
+    assert.deepEqual(keys(run(files)), keys(run(reversed)));
+  });
+
+  test("a section embed is a loop only when the section shown holds the embed back", () => {
+    const other = {
+      "A.md": "![[B#One]]\n",
+      "B.md": "# B\n\n## One\n\nplain text\n\n## Two\n\n![[A]]\n",
+    };
+    assert.deepEqual(run(other), [], "A shows B's section One; B's section Two embeds A: no loop");
+    const same = {
+      "A.md": "![[B#One]]\n",
+      "B.md": "# B\n\n## One\n\n![[A]]\n\n## Two\n\ntext\n",
+    };
+    assert.deepEqual(keys(run(same)), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md#One"]);
+  });
+
+  test("a heading section holds its subsections", () => {
+    const fs = run({ "A.md": "![[B#One]]\n", "B.md": "## One\n\n### Sub\n\n![[A]]\n\n## Two\n" });
+    assert.deepEqual(keys(fs), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md#One"]);
+  });
+
+  test("a same-note embed of the section it sits in is a cycle", () => {
+    assert.deepEqual(keys(run({ "A.md": "## H\n\n![[#H]]\n" })), ["link_cycles|transclusion_cycle|A.md#H|A.md#H"]);
+    assert.deepEqual(run({ "A.md": "## H\n\ntext\n\n## K\n\n![[#H]]\n" }), [], "K shows H; H does not show K");
+  });
+
+  test("a block embed is a loop only when the block holds the embed back", () => {
+    const loop = { "A.md": "![[B#^blk]]\n", "B.md": "para line ![[A]] ^blk\n\nother\n" };
+    assert.deepEqual(keys(run(loop)), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md#^blk"]);
+    const none = { "A.md": "![[B#^blk]]\n", "B.md": "para line ^blk\n\n![[A]]\n" };
+    assert.deepEqual(run(none), []);
+  });
+
+  test("an embed inside code is not an embed", () => {
+    assert.deepEqual(run({ "A.md": "```\n![[B]]\n```\n", "B.md": "![[A]]\n" }), []);
+    assert.deepEqual(run({ "A.md": "Use `![[B]]` to embed.\n", "B.md": "![[A]]\n" }), []);
+  });
+
+  test("an image embed is not a note embed", () => {
+    assert.deepEqual(run({ "A.md": "![[A.png]]\n", "A.png": "" }), []);
+  });
+
+  test("an embed with an alias still resolves", () => {
+    assert.equal(run({ "A.md": "![[B|shown]]\n", "B.md": "![[A]]\n" }).length, 1);
+  });
+
+  test("an ambiguous basename makes no edge (another check reports it)", () => {
+    const fs = run({ "A.md": "![[B]]\n", "x/B.md": "![[A]]\n", "y/B.md": "![[A]]\n" });
+    assert.deepEqual(fs, []);
+  });
+
+  test("a path link resolves to its note", () => {
+    const fs = run({ "A.md": "![[x/B]]\n", "x/B.md": "![[A]]\n", "y/B.md": "text\n" });
+    assert.deepEqual(keys(fs), ["link_cycles|transclusion_cycle|A.md|A.md -> x/B.md"]);
+  });
+
+  test("frontmatter is not body", () => {
+    assert.deepEqual(run({ "A.md": "---\nnote: \"![[A]]\"\n---\nbody\n" }), []);
+  });
+});
+
+describe("redirect cycles", () => {
+  test("with no redirect rule configured, no redirect is seen", () => {
+    assert.deepEqual(run({ "A.md": "---\nredirect-to: \"[[B]]\"\n---\n", "B.md": "---\nredirect-to: \"[[A]]\"\n---\n" }), []);
+  });
+
+  test("a key rule: two notes that redirect to each other are a cycle", () => {
+    const files = { "A.md": "---\nredirect-to: \"[[B]]\"\n---\n", "B.md": "---\nredirect-to: \"[[A]]\"\n---\n", "C.md": "---\nredirect-to: \"[[A]]\"\n---\n" };
+    const fs = run(files, { keys: ["redirect-to"], types: [], patterns: [] });
+    assert.deepEqual(keys(fs), ["link_cycles|redirect_cycle|A.md|A.md -> B.md"]);
+    assert.equal(fs[0].class, "reference");
+  });
+
+  test("a type rule: a stub's first body link is its target", () => {
+    const files = {
+      "A.md": "---\ntype: Meta/Redirect\n---\n**See [[B]]**\n",
+      "B.md": "---\ntype: Meta/Redirect\n---\nMoved: see [[A]] and [[C]].\n",
+      "C.md": "text\n",
+    };
+    assert.deepEqual(keys(run(files, { keys: [], types: ["Meta/Redirect"], patterns: [] })), ["link_cycles|redirect_cycle|A.md|A.md -> B.md"]);
+  });
+
+  test("a pattern rule: the first capture group is the target", () => {
+    const files = {
+      "A.md": "# A\n\n> [!info] Superseded by [[B]]\n",
+      "B.md": "# B\n\n> [!info] Superseded by [[A]]\n",
+    };
+    const rules = { keys: [], types: [], patterns: ["^> \\[!info\\] Superseded by (\\[\\[[^\\]]+\\]\\])"] };
+    assert.deepEqual(keys(run(files, rules)), ["link_cycles|redirect_cycle|A.md|A.md -> B.md"]);
+  });
+
+  test("a chain that ends is no finding", () => {
+    const files = { "A.md": "---\nredirect-to: \"[[B]]\"\n---\n", "B.md": "---\nredirect-to: \"[[C]]\"\n---\n", "C.md": "the end\n" };
+    assert.deepEqual(run(files, { keys: ["redirect-to"], types: [], patterns: [] }), []);
+  });
+
+  test("a redirect to a heading is a redirect to its note", () => {
+    const files = { "A.md": "---\nredirect-to: \"[[B#Part]]\"\n---\n", "B.md": "---\nredirect-to: \"[[A]]\"\n---\n" };
+    assert.equal(run(files, { keys: ["redirect-to"], types: [], patterns: [] }).length, 1);
+  });
+
+  test("a bad pattern makes the pack fail loudly, never skip", () => {
+    const pack = cyclesPack({ keys: [], types: [], patterns: ["(unclosed"] });
+    const fs = runEngine([pack], snap({ "A.md": "x\n" }));
+    assert.equal(fs.length, 1);
+    assert.equal(fs[0].script, ENGINE_ID);
+    assert.equal(fs[0].target, CYCLES_PACK_ID);
+    assert.equal(fs[0].disposition, "failed");
+    const noGroup = runEngine([cyclesPack({ keys: [], types: [], patterns: ["Superseded"] })], snap({ "A.md": "x\n" }));
+    assert.match(noGroup[0].detail, /no capture group/);
+  });
+});
+
+describe("helpers", () => {
+  test("makeResolver: exact path, path ending, unique basename; ambiguity and absence resolve to nothing", () => {
+    const r = makeResolver(["a/One.md", "b/Two.md", "c/Two.md", "Img.png"]);
+    assert.equal(r("One"), "a/One.md");
+    assert.equal(r("a/One.md"), "a/One.md");
+    assert.equal(r("one"), "a/One.md", "case does not matter");
+    assert.equal(r("Two"), undefined, "two notes named Two");
+    assert.equal(r("b/Two"), "b/Two.md");
+    assert.equal(r("Img"), undefined, "not a note");
+    assert.equal(r("Nope"), undefined);
+  });
+
+  test("cyclicComponents: components of two or more, and self-loops, and nothing else", () => {
+    const g = new Map([["a", new Set(["b"])], ["b", new Set(["a"])], ["c", new Set(["c"])], ["d", new Set(["a"])]]);
+    assert.deepEqual(cyclicComponents(g).map((c) => c.join(",")).sort(), ["a,b", "c"]);
+  });
+
+  test("cyclicComponents does not recurse: a long chain does not overflow the stack", () => {
+    const g = new Map();
+    for (let i = 0; i < 20000; i++) g.set(`n${i}`, new Set([`n${i + 1}`]));
+    g.set("n20000", new Set(["n0"]));
+    const comps = cyclicComponents(g);
+    assert.equal(comps.length, 1);
+    assert.equal(comps[0].length, 20001);
+  });
+
+  test("the pack needs the snapshot's sources", () => {
+    const fs = runEngine([cyclesPack()], { notes: [], paths: [] });
+    assert.equal(fs[0].check, "pack_error");
+  });
+});
+
+describe("the pack in a whole run", () => {
+  test("runConformance runs link_cycles with the conventions' redirect rules", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = (await import("node:path")).default;
+    const { runConformance } = await import("../src/kernel/cli.ts");
+    const { EMPTY_VAULT_CONVENTIONS } = await import("../src/kernel/vault-conventions.ts");
+    const root = await mkdtemp(path.join(tmpdir(), "conf-cycles-"));
+    try {
+      await writeFile(path.join(root, "A.md"), "---\ntitle: A\nredirect-to: \"[[B]]\"\n---\n![[B]]\n");
+      await writeFile(path.join(root, "B.md"), "---\ntitle: B\nredirect-to: \"[[A]]\"\n---\n![[A]]\n");
+      const res = await runConformance({
+        root,
+        conventions: { ...EMPTY_VAULT_CONVENTIONS, redirectKeys: ["redirect-to"] },
+        baselineText: "",
+        vocabularies: [],
+        schemes: [],
+        legacyPacks: false,
+      });
+      const cycles = res.findings.filter((f) => f.script === CYCLES_PACK_ID).map(findingKey).sort();
+      assert.deepEqual(cycles, ["link_cycles|redirect_cycle|A.md|A.md -> B.md", "link_cycles|transclusion_cycle|A.md|A.md -> B.md"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

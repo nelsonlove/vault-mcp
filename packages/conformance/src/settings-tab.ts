@@ -57,7 +57,7 @@ export class ConformanceSettingTab extends PluginSettingTab {
         void this.host.setConventions(commitConvention(this.host.getConventions(), field, raw));
       };
       const setting = new Setting(containerEl).setName(field.label).setDesc(field.help);
-      if (field.kind === "paths") {
+      if (field.kind === "paths" || field.kind === "lines") {
         setting.addTextArea((t) => {
           t.inputEl.rows = 3;
           t.setValue(shown);
