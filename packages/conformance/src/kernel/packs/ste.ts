@@ -18,13 +18,18 @@
 // `script` field: "ste_lint".
 
 import { stripLeadingBom, stripLeadingFrontmatter } from "@vault-mcp/core";
-import type { Finding } from "../finding.js";
+import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { VaultConventions } from "../vault-conventions.js";
 import type { RulePack, VaultSnapshot } from "../rule-pack.js";
 import { requireSources } from "../rule-pack.js";
 import { hasDotOrTrashSegment, firstSegment } from "./legacy-scope.js";
 
 export const STE_PACK_ID = "ste_lint";
+
+/** The finding contract of the STE check (#663). */
+export const STE_META = {
+  editable: { basis: "An editable note's prose has no semicolon, modal verb, contraction or present-perfect form.", class: "instance", severity: "info" },
+} as const satisfies Record<string, FindingMeta>;
 
 /** The four mechanical checks, verbatim from ste_lint.py's CHECKS. `name`
  * becomes the token half of the key. MODAL / PERFECT are case-insensitive;
@@ -157,13 +162,12 @@ export function stePack(conv: VaultConventions): RulePack {
           const dedupe = `${src.path}\u0000${kind}`;
           if (seen.has(dedupe)) continue;
           seen.add(dedupe);
-          out.push({
-            script: STE_PACK_ID,
-            check: "editable",
-            target: src.path,
-            kind,
-            detail: `${src.path}:${h.line}: ${h.name} '${h.token}' — ${h.ctx}`,
-          });
+          out.push(
+            makeFinding(
+              { script: STE_PACK_ID, check: "editable", target: src.path, kind, detail: `${src.path}:${h.line}: ${h.name} '${h.token}' — ${h.ctx}` },
+              STE_META.editable,
+            ),
+          );
         }
       }
       return out;

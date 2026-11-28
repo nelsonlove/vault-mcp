@@ -30,7 +30,7 @@
 //   unchecked_class  target <class note>  kind "<class>"
 //   unbound_type     target <note path>   kind "<type value>"
 
-import type { Finding } from "../finding.js";
+import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { RulePack, VaultSnapshot } from "../rule-pack.js";
 import { requireSources } from "../rule-pack.js";
 import type { VaultConventions } from "../vault-conventions.js";
@@ -39,6 +39,14 @@ import { shapeHeadingsForClassNote } from "../shapes/derive.js";
 import { shapeGaps, type ParsedHeading } from "../shapes/match.js";
 
 export const SHAPE_PACK_ID = "shape";
+
+/** The finding contract per shape check (#663). */
+export const SHAPE_META = {
+  unchecked_class: { basis: "A class declares a shape (a ## Shape or ## Template fence), so its notes can be checked.", class: "contract", severity: "warning" },
+  unbound_type: { basis: "A note's type names a class.", class: "instance", severity: "error" },
+  missing_heading: { basis: "A note has every heading its class's shape requires.", class: "instance", severity: "warning" },
+  heading_order: { basis: "A note's headings come in the order its class's shape gives.", class: "instance", severity: "warning" },
+} as const satisfies Record<string, FindingMeta>;
 
 export interface ShapeClass {
   /** The class name, as a note's `type` names it: the class note's path under the root, without `.md`. */
@@ -110,13 +118,13 @@ export function runShape(snapshot: VaultSnapshot, conv: VaultConventions): { fin
   for (const c of [...classes.values()].sort((a, b) => a.name.localeCompare(b.name))) {
     if (c.shape.length > 0) continue;
     coverage.uncheckedClasses++;
-    findings.push({
+    findings.push(makeFinding({
       script: SHAPE_PACK_ID,
       check: "unchecked_class",
       target: c.path,
       kind: c.name,
       detail: `class '${c.name}' has neither a ## Shape nor a ## Template fence: its notes are NOT checked (not clean)`,
-    });
+    }, SHAPE_META.unchecked_class));
   }
 
   for (const s of sources) {
@@ -128,13 +136,13 @@ export function runShape(snapshot: VaultSnapshot, conv: VaultConventions): { fin
       const c = classes.get(name);
       if (!c) {
         unbound = true;
-        findings.push({
+        findings.push(makeFinding({
           script: SHAPE_PACK_ID,
           check: "unbound_type",
           target: s.path,
           kind: name,
           detail: `type '${name}' names no class under ${conv.fileclassesRoot}`,
-        });
+        }, SHAPE_META.unbound_type));
         continue;
       }
       if (c.shape.length === 0) continue; // reported once, as unchecked_class
@@ -142,21 +150,21 @@ export function runShape(snapshot: VaultSnapshot, conv: VaultConventions): { fin
       for (const g of shapeGaps(s.text, c.shape)) {
         if (g.kind === "missing") {
           const heading = `${"#".repeat(g.level)} ${g.text}`;
-          findings.push({
+          findings.push(makeFinding({
             script: SHAPE_PACK_ID,
             check: "missing_heading",
             target: s.path,
             kind: gapKind(name, g.parent, heading),
             detail: `missing heading '${heading}'${g.parent ? ` under '${g.parent}'` : ""} (required by class '${name}')`,
-          });
+          }, SHAPE_META.missing_heading));
         } else {
-          findings.push({
+          findings.push(makeFinding({
             script: SHAPE_PACK_ID,
             check: "heading_order",
             target: s.path,
             kind: gapKind(name, null, g.parent ?? ""),
             detail: `headings out of order${g.parent ? ` within '${g.parent}'` : ""} for class '${name}'. Expected: ${g.expected.map((t) => `'${t}'`).join(" → ")}`,
-          });
+          }, SHAPE_META.heading_order));
         }
       }
     }

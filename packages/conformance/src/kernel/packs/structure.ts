@@ -32,12 +32,19 @@
 
 import { leadingFrontmatterBlock, stripLeadingFrontmatter } from "@vault-mcp/core";
 import type { VaultConventions } from "../vault-conventions.js";
-import type { Finding } from "../finding.js";
+import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { RulePack, SourceFile, VaultSnapshot } from "../rule-pack.js";
 import { requireSources, requireBlueprints } from "../rule-pack.js";
 import { firstSegment, hasDotOrTrashSegment, isUnderRoot } from "./legacy-scope.js";
 
 export const STRUCTURE_PACK_ID = "conformance_check";
+
+/** The finding contract per structure check (#663). */
+export const STRUCTURE_META = {
+  "UNRESOLVED-INCLUDE": { basis: "Every include in a blueprint resolves to a blueprint.", class: "contract", severity: "error" },
+  "NO-BLUEPRINT": { basis: "A note's blueprint link resolves to a blueprint.", class: "reference", severity: "error" },
+  DROPPED: { basis: "A note keeps only the H2 headings its blueprint emits.", class: "instance", severity: "warning" },
+} as const satisfies Record<string, FindingMeta>;
 
 /** Where the blueprint registry lives (conformance_check.py's BP_ROOTS).
  * Vault-relative; the note→blueprint basename index is built from `.blueprint`
@@ -206,7 +213,7 @@ export function structurePack(opts: StructurePackOpts): RulePack {
           const target = inc[1];
           if (byPath.has(target) || seenTargets.has(target)) continue;
           seenTargets.add(target);
-          out.push({
+          out.push(makeFinding({
             script: STRUCTURE_PACK_ID,
             check: "UNRESOLVED-INCLUDE",
             target: bp.path,
@@ -215,7 +222,7 @@ export function structurePack(opts: StructurePackOpts): RulePack {
               `UNRESOLVED-INCLUDE: ${bp.path} includes "${target}" which resolves to no blueprint — ` +
               `its emitted-H2 set is silently smaller than declared, so notes checked against it are ` +
               `linted against incomplete headings`,
-          });
+          }, STRUCTURE_META["UNRESOLVED-INCLUDE"]));
         }
       }
 
@@ -230,7 +237,7 @@ export function structurePack(opts: StructurePackOpts): RulePack {
         const bpKey = bp.split("/").pop() ?? bp;
         const bpPath = byBasename.get(bpKey);
         if (bpPath === undefined) {
-          out.push({
+          out.push(makeFinding({
             script: STRUCTURE_PACK_ID,
             check: "NO-BLUEPRINT",
             // INTENTIONAL DIVERGENCE from the legacy Python (conformance_check.py):
@@ -244,20 +251,20 @@ export function structurePack(opts: StructurePackOpts): RulePack {
             target: src.path,
             kind: bp, // the full wikilink inner, as the ratchet keyed it
             detail: `NO-BLUEPRINT: ${src.path} names [[${bp}]] which does not exist`,
-          });
+          }, STRUCTURE_META["NO-BLUEPRINT"]));
           continue;
         }
         const e = emitted(bpPath);
         if (e.dynamic) continue; // SKIPPED — a dynamic H2 cannot be checked; not a finding
         const dropped = e.openEnded ? [] : heads.filter((h) => !e.heads.has(h));
         if (dropped.length) {
-          out.push({
+          out.push(makeFinding({
             script: STRUCTURE_PACK_ID,
             check: "DROPPED",
             target: src.path,
             kind: bpKey, // the blueprint basename, as the ratchet keyed it
             detail: `DROPPED on apply: ${src.path} [${bpKey}]: [${dropped.map((h) => `'${h}'`).join(", ")}]`,
-          });
+          }, STRUCTURE_META.DROPPED));
         }
         // REFILL (emitted − note) is a warning only — not a finding.
       }

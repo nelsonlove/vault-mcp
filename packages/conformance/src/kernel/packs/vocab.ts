@@ -25,22 +25,36 @@
 // (#551 review). A finding with no path targets its token (the root path).
 
 import { noteVocabFindings, vocabularyFindings, type VocabFinding, type VocabularyProvider } from "@vault-mcp/core";
-import type { Finding } from "../finding.js";
+import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { RulePack, VaultSnapshot } from "../rule-pack.js";
 
 export const VOCAB_PACK_ID = "vocab_findings";
+
+/** The finding contract per vocabulary code (#663). Keyed by the kernel's code union, so a new code fails to compile until it has an entry. */
+export const VOCAB_META: Record<VocabFinding["code"], FindingMeta> = {
+  unregistered_tag: { basis: "A tag must be declared in a registered vocabulary.", class: "instance", severity: "warning" },
+  undefined_property: { basis: "A frontmatter key must be a defined property.", class: "instance", severity: "warning" },
+  unknown_type: { basis: "A note's type must name a declared type.", class: "instance", severity: "error" },
+  unknown_term: { basis: "A term must be in its controlled vocabulary.", class: "instance", severity: "warning" },
+  deprecated: { basis: "A deprecated term is replaced by its successor.", class: "instance", severity: "info" },
+  ambiguous: { basis: "A token resolves to exactly one vocabulary entry.", class: "contract", severity: "warning" },
+  malformed_token: { basis: "A vocabulary token is well formed.", class: "instance", severity: "warning" },
+  tag_unregistered: { basis: "A tag is declared in a Tags table on the note's scope chain.", class: "instance", severity: "warning" },
+  tag_out_of_scope: { basis: "A tag is used only within the scopes that declare it.", class: "instance", severity: "warning" },
+  tag_declared_twice_on_chain: { basis: "A tag is declared once on any one scope chain.", class: "contract", severity: "warning" },
+  tag_declared_on_two_branches: { basis: "A tag is declared on one branch of the scope tree.", class: "contract", severity: "warning" },
+  scope_root_missing: { basis: "The root scope note that tag scoping starts from exists.", class: "contract", severity: "error" },
+};
 
 export function vocabPack(providers: VocabularyProvider[]): RulePack {
   return {
     id: VOCAB_PACK_ID,
     run(snapshot: VaultSnapshot): Finding[] {
-      const toFinding = (f: VocabFinding): Finding => ({
-        script: VOCAB_PACK_ID,
-        check: f.code,
-        target: f.path ?? f.token,
-        kind: f.token,
-        detail: f.detail,
-      });
+      const toFinding = (f: VocabFinding): Finding =>
+        makeFinding(
+          { script: VOCAB_PACK_ID, check: f.code, target: f.path ?? f.token, kind: f.token, detail: f.detail },
+          VOCAB_META[f.code] as FindingMeta | undefined,
+        );
       const out: Finding[] = vocabularyFindings(providers).map(toFinding);
       for (const note of snapshot.notes) {
         for (const f of noteVocabFindings({ path: note.path, frontmatter: note.frontmatter ?? null }, providers)) {

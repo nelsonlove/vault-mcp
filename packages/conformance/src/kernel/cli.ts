@@ -23,12 +23,12 @@ import { homedir } from "node:os";
 import { buildSnapshot, DEFAULT_SKIP, type SkippedTerritory } from "./snapshot.js";
 import { envAliased } from "@vault-mcp/core";
 import { intendedRealPath, sameFile, isInside } from "./path-identity.js";
-import { runEngine, ENGINE_ID } from "./engine.js";
+import { runEngine, ENGINE_ID, ENGINE_META } from "./engine.js";
 import { vocabPack, schemePack, structurePack, portPack, stePack, driftPack, shapePack } from "./packs/index.js";
 import { conventionsOnLoad, conventionsFromHostData } from "./conventions-policy.js";
 import { conventionsFromEnv, deadConventionPaths, CONVENTION_PACKS, CONVENTIONS_ENV, type DeadConvention, type VaultConventions } from "./vault-conventions.js";
 import { parseBaseline, renderBaseline, ratchet, type RatchetResult } from "./ratchet.js";
-import { parseKey, findingKey, type Finding } from "./finding.js";
+import { parseKey, findingKey, makeFinding, type Finding } from "./finding.js";
 import type { RulePack } from "./rule-pack.js";
 import { coverageLine, overFullOutputCap, FULL_OUTPUT_MAX_BYTES, type RunCoverage } from "./report-caps.js";
 import { auditsDir, fullFindingsPathRefusal } from "./audit-output.js";
@@ -174,7 +174,7 @@ export async function runConformance(opts: RunOpts): Promise<RunResult> {
 
   const findings = runEngine(packs, snapshot);
   for (const d of deadConventions) {
-    findings.push({
+    findings.push(makeFinding({
       script: ENGINE_ID,
       check: "dead_convention",
       target: d.key,
@@ -185,7 +185,7 @@ export async function runConformance(opts: RunOpts): Promise<RunResult> {
           : `convention '${d.key}' is EMPTY (the plugin ships no vault layout) — `) +
         `${CONVENTION_PACKS[d.key].map((id) => `'${id}'`).join(" and ")} not run (they would read clean or noise, not the vault). ` +
         `Set it in the plugin settings (Conformance), or ${CONVENTIONS_ENV} for the CLI, or run with legacy packs off.`,
-    });
+    }, ENGINE_META.dead_convention, "indeterminate"));
   }
   const result = ratchet(findings, baselineKeys);
   // #398's one rule for a skip: it must never become a silent CLEARED. Two ways
