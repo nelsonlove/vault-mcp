@@ -33,9 +33,10 @@
 // `^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$` with a UTC offset added
 // (`Z` or `±HH:MM`), because the vault now writes `-04:00` stamps. Fractional
 // seconds stay rejected, as 00.92 rejected them on purpose. The severity is
-// 00.92's (uid error, created warning, modified info) and travels in `detail`
-// only: the finding shape has no severity field, and 01.53 rule 6 forbids a
-// new finding shape. K is not the retired F: F was one aggregated finding over
+// 00.92's (uid error, created warning, modified info). It is the finding's
+// `severity` field since the finding contract (#663), and the `[severity]`
+// prefix stays in L's `detail` so the text a reader saw before is unchanged.
+// K is not the retired F: F was one aggregated finding over
 // a uid-exempt carve-out (#412); K is one finding per note, keyed on the path,
 // over the same governed walk as E, with no carve-out.
 //
@@ -68,12 +69,21 @@
 
 import { leadingFrontmatterBlock } from "@vault-mcp/core";
 import type { VaultConventions } from "../vault-conventions.js";
-import type { Finding } from "../finding.js";
+import { makeFinding, type Finding, type FindingMeta, type FindingSeverity } from "../finding.js";
 import type { RulePack, SourceFile, VaultSnapshot } from "../rule-pack.js";
 import { requireSources, requireListing_ } from "../rule-pack.js";
 import { firstSegment, hasDotOrTrashSegment, isUnderscoreRoot } from "./legacy-scope.js";
 
 export const DRIFT_PACK_ID = "drift_audit";
+
+/** The finding contract per drift letter (#663). L's severity is set per key (created warning, modified info) at the emit site. */
+export const DRIFT_META = {
+  E: { basis: "A uid belongs to one note.", class: "reference", severity: "error" },
+  J: { basis: "A category number is claimed by one folder.", class: "physical-location", severity: "error" },
+  K: { basis: "A governed note carries a uid.", class: "reference", severity: "error" },
+  L: { basis: "A governed note's created and modified keys are present date stamps.", class: "instance", severity: "warning" },
+} as const satisfies Record<string, FindingMeta>;
+type DriftLetter = keyof typeof DRIFT_META;
 
 // ── Python-parity string helpers (verbatim regex ports) ───────────────────────
 
@@ -141,14 +151,20 @@ export function driftPack(conv: VaultConventions): RulePack {
       // order-dependent homes list) — it passes an explicit `key` override so
       // the FINDING KEY stays stable while `detail` still carries the full
       // human-readable message. See the top-of-file comment and issue #136.
-      const push = (letter: string, rest: string, key?: { target: string; kind: string }): void => {
-        out.push({
-          script: DRIFT_PACK_ID,
-          check: letter,
-          target: key ? key.target : rest,
-          kind: key ? key.kind : "",
-          detail: `${letter}: ${rest}`,
-        });
+      const push = (letter: DriftLetter, rest: string, key?: { target: string; kind: string }, severity?: FindingSeverity): void => {
+        const meta: FindingMeta = severity ? { ...DRIFT_META[letter], severity } : DRIFT_META[letter];
+        out.push(
+          makeFinding(
+            {
+              script: DRIFT_PACK_ID,
+              check: letter,
+              target: key ? key.target : rest,
+              kind: key ? key.kind : "",
+              detail: `${letter}: ${rest}`,
+            },
+            meta,
+          ),
+        );
       };
 
       const sources: SourceFile[] = requireSources(snapshot, DRIFT_PACK_ID);
@@ -221,12 +237,12 @@ export function driftPack(conv: VaultConventions): RulePack {
           push("K", `${rel} has no uid`, { target: rel, kind: "missing-uid" });
         for (const [key, severity] of [["created", "warning"], ["modified", "info"]] as const) {
           const v = fmRaw(block, key);
-          if (v === null) push("L", `[${severity}] ${rel} has no ${key}`, { target: rel, kind: `${key}-missing` });
+          if (v === null) push("L", `[${severity}] ${rel} has no ${key}`, { target: rel, kind: `${key}-missing` }, severity);
           else if (!DATE_STAMP_RE.test(v))
             push("L", `[${severity}] ${rel} has ${key} '${v}', which is not a date stamp (YYYY-MM-DD, optionally THH:MM[:SS] and an offset)`, {
               target: rel,
               kind: `${key}-format`,
-            });
+            }, severity);
         }
       }
 

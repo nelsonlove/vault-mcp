@@ -12,11 +12,21 @@
 // `--pack scheme` slot on the RulePack interface.
 
 import { schemeFindings } from "@vault-mcp/core";
-import type { SchemeInstance } from "@vault-mcp/core";
-import type { Finding } from "../finding.js";
+import type { SchemeFinding, SchemeInstance } from "@vault-mcp/core";
+import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { RulePack, VaultSnapshot } from "../rule-pack.js";
 
 export const SCHEME_PACK_ID = "scheme_findings";
+
+/** The finding contract per scheme code (#663). Keyed by the kernel's code union. */
+export const SCHEME_META: Record<SchemeFinding["code"], FindingMeta> = {
+  misfiled: { basis: "A note sits in the folder its address names.", class: "physical-location", severity: "warning" },
+  duplicate_address: { basis: "An address belongs to one note.", class: "reference", severity: "error" },
+  malformed_name: { basis: "A note's name follows its scheme's address pattern.", class: "physical-location", severity: "warning" },
+  unaddressed: { basis: "A note in an addressed scope carries an address.", class: "physical-location", severity: "info" },
+  name_colon: { basis: "A file name contains no colon.", class: "physical-location", severity: "warning" },
+  name_trailing_space: { basis: "A file name has no trailing space.", class: "physical-location", severity: "warning" },
+};
 
 export function schemePack(instances: SchemeInstance[]): RulePack {
   return {
@@ -25,13 +35,9 @@ export function schemePack(instances: SchemeInstance[]): RulePack {
       const out: Finding[] = [];
       for (const instance of instances) {
         for (const f of schemeFindings(instance, snapshot.paths)) {
-          out.push({
-            script: SCHEME_PACK_ID,
-            check: f.code,
-            target: f.path,
-            kind: "",
-            detail: f.detail,
-          });
+          out.push(
+            makeFinding({ script: SCHEME_PACK_ID, check: f.code, target: f.path, kind: "", detail: f.detail }, SCHEME_META[f.code]),
+          );
         }
       }
       return out;

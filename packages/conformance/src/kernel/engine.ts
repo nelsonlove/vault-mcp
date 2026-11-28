@@ -7,10 +7,18 @@
 // findings" (the same discipline the Python rail's per-script sentinels
 // enforce). Every other pack still runs.
 
-import { findingKey, type Finding } from "./finding.js";
+import { findingKey, makeFinding, type Finding, type FindingMeta } from "./finding.js";
 import type { RulePack, VaultSnapshot } from "./rule-pack.js";
 
 export const ENGINE_ID = "conformance_engine";
+
+/** The finding contract of the engine's own finding (#663): a pack that could not run. Its disposition is `failed`. */
+export const ENGINE_META = {
+  pack_error: { basis: "Every rule pack runs to completion over the snapshot.", class: "implementation", severity: "error" },
+  // A convention whose path names nothing: the packs that read it are not run,
+  // so what they would test is unknown. Its disposition is `indeterminate`.
+  dead_convention: { basis: "Every vault convention a pack reads names a path that exists.", class: "contract", severity: "error" },
+} as const satisfies Record<string, FindingMeta>;
 
 export function runEngine(packs: RulePack[], snapshot: VaultSnapshot): Finding[] {
   const findings: Finding[] = [];
@@ -19,13 +27,13 @@ export function runEngine(packs: RulePack[], snapshot: VaultSnapshot): Finding[]
       findings.push(...pack.run(snapshot));
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
-      findings.push({
-        script: ENGINE_ID,
-        check: "pack_error",
-        target: pack.id,
-        kind: "",
-        detail: `rule pack '${pack.id}' threw: ${detail}`,
-      });
+      findings.push(
+        makeFinding(
+          { script: ENGINE_ID, check: "pack_error", target: pack.id, kind: "", detail: `rule pack '${pack.id}' threw: ${detail}` },
+          ENGINE_META.pack_error,
+          "failed",
+        ),
+      );
     }
   }
   // Defense in depth. `findingKey` is now TOTAL — it escapes the `|` separator
@@ -41,13 +49,11 @@ export function runEngine(packs: RulePack[], snapshot: VaultSnapshot): Finding[]
       return { f, key: findingKey(f) };
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
-      const err: Finding = {
-        script: ENGINE_ID,
-        check: "pack_error",
-        target: f.script || "unknown",
-        kind: "",
-        detail: `a finding from '${f.script}' could not be keyed: ${detail}`,
-      };
+      const err: Finding = makeFinding(
+        { script: ENGINE_ID, check: "pack_error", target: f.script || "unknown", kind: "", detail: `a finding from '${f.script}' could not be keyed: ${detail}` },
+        ENGINE_META.pack_error,
+        "failed",
+      );
       return { f: err, key: findingKey(err) };
     }
   });

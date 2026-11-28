@@ -14,7 +14,7 @@
 // volatile and excluded, so multiple identical-token hits in one file collapse
 // to one stable finding. The pack id IS the `script` field: "port_lint".
 
-import type { Finding } from "../finding.js";
+import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { RulePack, VaultSnapshot } from "../rule-pack.js";
 import { requireSources } from "../rule-pack.js";
 import { hasDotOrTrashSegment, isUnderscoreRoot } from "./legacy-scope.js";
@@ -32,17 +32,28 @@ export const PORT_PACK_ID = "port_lint";
  * (a Unicode-aware rewrite changes what the lint reports and re-keys
  * findings — a human behavior decision). Pinned by "ASCII word boundaries
  * are the rail's own semantics" in tests/conformance-legacy-packs.test.mjs. */
-const PATTERNS: ReadonlyArray<{ name: string; rx: RegExp }> = [
+// Each pattern carries its finding contract (#663): every hit is a stale
+// reference, a warning.
+const PATTERNS: ReadonlyArray<{ name: string; rx: RegExp; meta: FindingMeta }> = [
   // Absolute or tilde paths into the retired source vaults (obsidian-old /
   // -new / -newer). NOT the live `~/obsidian`. `newer` precedes `new` in the
   // alternation so the `\b` anchors on the longest match.
-  { name: "retired source-vault path", rx: /(~|\/Users\/nelson)\/obsidian-(newer|new|old)\b/ },
+  {
+    name: "retired source-vault path",
+    rx: /(~|\/Users\/nelson)\/obsidian-(newer|new|old)\b/,
+    meta: { basis: "A note does not point into a retired source vault.", class: "reference", severity: "warning" },
+  },
   // Old-vault agent-band addresses that do not exist in this vault.
-  { name: "old-vault address", rx: /\b(05\.1[137]|05\.5[01]|03\.98)\b/ },
+  {
+    name: "old-vault address",
+    rx: /\b(05\.1[137]|05\.5[01]|03\.98)\b/,
+    meta: { basis: "A note does not cite an address that exists only in the old vault.", class: "reference", severity: "warning" },
+  },
   // Retired or absent tooling.
   {
     name: "retired tooling",
     rx: /\b(Templater|Metadata Menu|metadata-menu|Dataview Serializer|Advanced URI|advanced-uri|note_uid_generator)\b/,
+    meta: { basis: "A note does not rely on retired or absent tooling.", class: "reference", severity: "warning" },
   },
 ];
 
@@ -52,16 +63,16 @@ const HISTORICAL = /retired|tombstone|superseded|archived|do not reintroduce|uni
 
 /** port_lint.py's `lint()` for one file's text: per-line, per-pattern first
  * match, historical lines skipped. Returns one entry per (line, pattern) hit. */
-export function portHits(text: string): { line: number; name: string; token: string; ctx: string }[] {
-  const hits: { line: number; name: string; token: string; ctx: string }[] = [];
+export function portHits(text: string): { line: number; name: string; token: string; ctx: string; meta: FindingMeta }[] {
+  const hits: { line: number; name: string; token: string; ctx: string; meta: FindingMeta }[] = [];
   const lines = text.split("\n");
   for (let n = 0; n < lines.length; n++) {
     const line = lines[n];
     if (HISTORICAL.test(line)) continue;
-    for (const { name, rx } of PATTERNS) {
+    for (const { name, rx, meta } of PATTERNS) {
       const m = line.match(rx);
       if (m) {
-        hits.push({ line: n + 1, name, token: m[0], ctx: line.trim().slice(0, 70) });
+        hits.push({ line: n + 1, name, token: m[0], ctx: line.trim().slice(0, 70), meta });
       }
     }
   }
@@ -85,13 +96,12 @@ export function portPack(): RulePack {
           const dedupe = `${h.name}\u0000${src.path}\u0000${h.token}`;
           if (seen.has(dedupe)) continue;
           seen.add(dedupe);
-          out.push({
-            script: PORT_PACK_ID,
-            check: h.name,
-            target: src.path,
-            kind: h.token,
-            detail: `${src.path}:${h.line}: ${h.name} '${h.token}' — ${h.ctx}`,
-          });
+          out.push(
+            makeFinding(
+              { script: PORT_PACK_ID, check: h.name, target: src.path, kind: h.token, detail: `${src.path}:${h.line}: ${h.name} '${h.token}' — ${h.ctx}` },
+              h.meta,
+            ),
+          );
         }
       }
       return out;

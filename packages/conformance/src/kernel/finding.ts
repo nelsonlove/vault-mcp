@@ -24,6 +24,76 @@
 // `detail` is human-facing text (the "message" a reviewer reads); it is NOT
 // part of the key — two findings that differ only in wording are the same
 // finding.
+//
+// THE FINDING CONTRACT (#663). Every finding also says four things, so a reader
+// can act on it: its BASIS (the rule the check tested), its CLASS (the kind of
+// gap, one of six), its SEVERITY (how much the gap matters) and its
+// DISPOSITION (what the check concluded). Like `detail`, none of the four is in
+// the key: adding them re-keys nothing, so an accepted baseline carries over
+// byte-identically, and a later change of a check's class or severity is not a
+// new finding. They are REQUIRED on the type, so a pack cannot emit a finding
+// without them; each pack declares them per check in one typed table (keyed by
+// its check codes, so a new code without an entry fails to compile), and the
+// engine sets them on its own `pack_error` findings.
+
+/** The kind of gap a finding records. One finding, one class: a gap that is two kinds is two findings. */
+export type FindingClass =
+  /** The declaration itself is wrong: a class, a vocabulary or a blueprint that is broken, missing, or declared twice. */
+  | "contract"
+  /** A note does not meet the contract it is bound to (a missing heading, an undeclared tag, a bad stamp). */
+  | "instance"
+  /** The checker or its machinery failed (a pack that threw). */
+  | "implementation"
+  /** Generated or tool-managed state that has drifted from its source. */
+  | "managed-state"
+  /** A link or an identifier: a dangling or stale reference, a duplicate id, a cycle. */
+  | "reference"
+  /** Where a file sits or what it is called: a misfiled note, a bad file name, two folders claiming one number. */
+  | "physical-location";
+
+export const FINDING_CLASSES: readonly FindingClass[] = [
+  "contract",
+  "instance",
+  "implementation",
+  "managed-state",
+  "reference",
+  "physical-location",
+];
+
+/** How much the gap matters. The scale the Forge schema used, which the shape pack and drift K and L already reported in `detail`. */
+export type FindingSeverity = "error" | "warning" | "info";
+
+export const FINDING_SEVERITIES: readonly FindingSeverity[] = ["error", "warning", "info"];
+
+/** What the check concluded about the target. A pack emits `nonconforming`; the engine emits `failed` when a pack could not run. */
+export type FindingDisposition = "conforming" | "nonconforming" | "indeterminate" | "not-applicable" | "failed";
+
+export const FINDING_DISPOSITIONS: readonly FindingDisposition[] = [
+  "conforming",
+  "nonconforming",
+  "indeterminate",
+  "not-applicable",
+  "failed",
+];
+
+/** The per-check part of the contract: what a pack declares once per check code. */
+export interface FindingMeta {
+  /** The rule the check tested, stated plainly. Generic on purpose: a vault's own rule note is not named here. */
+  basis: string;
+  class: FindingClass;
+  severity: FindingSeverity;
+}
+
+/** The five fields a pack computes per finding; the contract fields come from the pack's table. */
+export type FindingCore = Pick<Finding, "script" | "check" | "target" | "kind" | "detail">;
+
+/**
+ * Build a finding from what a pack computed and the pack's entry for the check.
+ * `disposition` defaults to `nonconforming`, which is what a pack's finding is.
+ */
+export function makeFinding(core: FindingCore, meta: FindingMeta, disposition: FindingDisposition = "nonconforming"): Finding {
+  return { ...core, basis: meta.basis, class: meta.class, severity: meta.severity, disposition };
+}
 
 export interface Finding {
   /** The rule pack that produced it, e.g. "vocab_findings", "conformance_check". */
@@ -38,6 +108,14 @@ export interface Finding {
   kind: string;
   /** Human-readable message; excluded from the key. */
   detail: string;
+  /** The rule the check tested; excluded from the key. */
+  basis: string;
+  /** The kind of gap; excluded from the key. */
+  class: FindingClass;
+  /** How much the gap matters; excluded from the key. */
+  severity: FindingSeverity;
+  /** What the check concluded; excluded from the key. */
+  disposition: FindingDisposition;
 }
 
 const SEP = "|";
