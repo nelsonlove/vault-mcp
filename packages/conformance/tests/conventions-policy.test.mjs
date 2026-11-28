@@ -45,7 +45,7 @@ describe("conventionsOnLoad — seed once, fresh empty, present kept", () => {
   });
   test("#493: stored conventions that LACK baselineRel take the former constant's path ONCE (and persist); only that key is seeded", () => {
     const r = conventionsOnLoad({ vaultConventions: { registriesRoot: " R ", systemRoot: "", ungovernedRoots: ["U"] } });
-    assert.deepEqual(r, { conventions: { registriesRoot: "R", systemRoot: "", fileclassesRoot: "", ungovernedRoots: ["U"], baselineRel: LEGACY_CONVENTIONS_SEED.baselineRel }, persist: true }, "the other keys are kept as stored, not re-seeded");
+    assert.deepEqual(r, { conventions: { registriesRoot: "R", systemRoot: "", fileclassesRoot: "", ungovernedRoots: ["U"], baselineRel: LEGACY_CONVENTIONS_SEED.baselineRel, redirectKeys: [], redirectTypes: [], redirectPatterns: [] }, persist: true }, "the other keys are kept as stored, not re-seeded");
     assert.deepEqual(conventionsOnLoad({ vaultConventions: {} }), { conventions: EMPTY_VAULT_CONVENTIONS, persist: true }, "an all-blank record lacking the key stays blank (nothing says it was the seeded vault); the key is still persisted");
     // Once persisted, the next load has the key and keeps it: seeded once, not every load.
     assert.deepEqual(conventionsOnLoad({ vaultConventions: r.conventions }), { conventions: r.conventions, persist: false });
@@ -56,7 +56,7 @@ describe("conventionsOnLoad — seed once, fresh empty, present kept", () => {
     assert.equal(seedNoEnv({ registriesRoot: "R" }).baselineRel, seed, "registriesRoot set");
     assert.equal(seedNoEnv({ systemRoot: "S" }).baselineRel, seed, "systemRoot set");
     assert.equal(seedNoEnv({ ungovernedRoots: ["U"] }).baselineRel, seed, "a non-empty ungovernedRoots");
-    assert.deepEqual(seedNoEnv({ registriesRoot: " R ", ungovernedRoots: ["U", " "] }), { registriesRoot: "R", systemRoot: "", fileclassesRoot: "", ungovernedRoots: ["U"], baselineRel: seed }, "only baselineRel is added; the rest is coerced as stored");
+    assert.deepEqual(seedNoEnv({ registriesRoot: " R ", ungovernedRoots: ["U", " "] }), { registriesRoot: "R", systemRoot: "", fileclassesRoot: "", ungovernedRoots: ["U"], baselineRel: seed, redirectKeys: [], redirectTypes: [], redirectPatterns: [] }, "only baselineRel is added; the rest is coerced as stored");
     for (const blank of [{}, { registriesRoot: "  ", systemRoot: "", ungovernedRoots: [] }, { ungovernedRoots: ["", " "] }]) {
       assert.deepEqual(seedNoEnv(blank), EMPTY_VAULT_CONVENTIONS, JSON.stringify(blank));
     }
@@ -141,7 +141,8 @@ describe("the settings fields — one per key of the record", () => {
   test("CONVENTION_FIELDS covers every key of the record exactly once, and each key's kind matches its value shape", () => {
     assert.deepEqual(CONVENTION_FIELDS.map((f) => f.key).sort(), Object.keys(EMPTY_VAULT_CONVENTIONS).sort());
     for (const f of CONVENTION_FIELDS) {
-      assert.equal(f.kind, Array.isArray(EMPTY_VAULT_CONVENTIONS[f.key]) ? "paths" : "path", f.key);
+      const redirect = ["redirectKeys", "redirectTypes", "redirectPatterns"].includes(f.key);
+      assert.equal(f.kind, redirect ? "lines" : Array.isArray(EMPTY_VAULT_CONVENTIONS[f.key]) ? "paths" : "path", f.key);
       assert.ok(f.help.length > 20 && f.label.length > 3);
     }
   });

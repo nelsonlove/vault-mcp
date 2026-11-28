@@ -42,7 +42,7 @@ export class ConformanceSettingTab extends PluginSettingTab {
     containerEl.createEl("p", {
       cls: "setting-item-description",
       text:
-        "Where the conformance rail's legacy checks look. There is no built-in layout: a blank folder path means that convention is DEAD — the checks that read it register, are not measured, and the report says so — until you point it at your vault. The baseline note is different: blank means no baseline, and the debt and drift views refuse until you name it. The in-app debt and drift views read these live. The standalone CLI reads VAULT_MCP_CONVENTIONS; for the baseline it reads GOVERNOR_BASELINE_REL first, then VAULT_MCP_CONVENTIONS, then this setting.",
+        "Where the conformance rail's legacy checks look. There is no built-in layout: a blank folder path means that convention is DEAD — the checks that read it register, are not measured, and the report says so — until you point it at your vault. The baseline note is different: blank means no baseline, and the debt and drift views refuse until you name it. The redirect fields are different too: they are not paths and never dead; empty means no note is treated as a redirect, and the cycle check then follows embeds only. The in-app debt and drift views read these live. The standalone CLI reads VAULT_MCP_CONVENTIONS; for the baseline it reads GOVERNOR_BASELINE_REL first, then VAULT_MCP_CONVENTIONS, then this setting.",
     });
     for (const field of CONVENTION_FIELDS) {
       const current = resolveConventions(this.host.getConventions())[field.key];
@@ -57,7 +57,7 @@ export class ConformanceSettingTab extends PluginSettingTab {
         void this.host.setConventions(commitConvention(this.host.getConventions(), field, raw));
       };
       const setting = new Setting(containerEl).setName(field.label).setDesc(field.help);
-      if (field.kind === "paths") {
+      if (field.kind === "paths" || field.kind === "lines") {
         setting.addTextArea((t) => {
           t.inputEl.rows = 3;
           t.setValue(shown);

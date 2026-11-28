@@ -55,6 +55,13 @@ export interface VaultConventions {
    * drift pane and the CLI refuse (as for a missing note).
    */
   baselineRel: string;
+  /** Redirects, for the cycle pack (#663): frontmatter keys whose value links to the note a redirect sends its reader to.
+   * Not paths, so not a dead-convention key; empty = no key marks a redirect. */
+  redirectKeys: string[];
+  /** Redirects: `type` values that make a note a redirect stub, whose target is the first wikilink in its body. Empty = none. */
+  redirectTypes: string[];
+  /** Redirects: regular expressions run over each body line; the first capture group is the target link. Empty = none. */
+  redirectPatterns: string[];
 }
 
 /** The five keys, EMPTY: what the plugin ships. Every scalar folder key empty reads
@@ -66,12 +73,17 @@ export const EMPTY_VAULT_CONVENTIONS: VaultConventions = Object.freeze({
   fileclassesRoot: "",
   ungovernedRoots: [],
   baselineRel: "",
+  redirectKeys: [],
+  redirectTypes: [],
+  redirectPatterns: [],
 }) as VaultConventions;
 
 /** The keys whose value is one path (a blank one is a DEAD convention). */
 export const SCALAR_CONVENTION_KEYS = ["registriesRoot", "systemRoot", "fileclassesRoot"] as const;
 /** The keys whose value is a list of paths (an empty list is "none", not dead). */
 export const LIST_CONVENTION_KEYS = ["ungovernedRoots"] as const;
+/** The redirect rules (#663): lists, but not paths, so never a dead convention; empty = no redirect marked. */
+export const REDIRECT_CONVENTION_KEYS = ["redirectKeys", "redirectTypes", "redirectPatterns"] as const;
 
 /** Coerce an UNTRUSTED settings value (data.json, a hand edit, a partial
  *  object) into a full record: strings trimmed, lists of trimmed non-blank
@@ -84,6 +96,11 @@ export function resolveConventions(raw: unknown): VaultConventions {
     const arr = Array.isArray(v) ? v : typeof v === "string" ? v.split("\n") : [];
     return arr.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean);
   };
+  // A regular expression may end in spaces on purpose; only blank lines are dropped.
+  const patterns = (v: unknown) => {
+    const arr = Array.isArray(v) ? v : typeof v === "string" ? v.split("\n") : [];
+    return arr.filter((x): x is string => typeof x === "string" && x.trim() !== "");
+  };
   // Only the five live keys are read: a stale key from a pre-#412 data.json
   // (`artifactsRoot`, `pluginStackPath`, `uidExemptPaths`) is dropped here.
   return {
@@ -92,6 +109,9 @@ export function resolveConventions(raw: unknown): VaultConventions {
     fileclassesRoot: str(o.fileclassesRoot),
     ungovernedRoots: list(o.ungovernedRoots),
     baselineRel: str(o.baselineRel),
+    redirectKeys: list(o.redirectKeys),
+    redirectTypes: list(o.redirectTypes),
+    redirectPatterns: patterns(o.redirectPatterns),
   };
 }
 
@@ -124,6 +144,10 @@ export const LEGACY_CONVENTIONS_SEED: VaultConventions = {
   // Where the baseline lived while its path was a constant in cli.ts (#493),
   // under the folder's current name (#505).
   baselineRel: "00-09 System/00 System management/00.89 vault-mcp/Archive/Build/Conformance baseline.md",
+  // No pre-#403 install marked redirects for the rail (the cycle pack is new, #663).
+  redirectKeys: [],
+  redirectTypes: [],
+  redirectPatterns: [],
 };
 
 /** The CLI's environment knob for the conventions, and its two legacy spellings. */
@@ -208,6 +232,11 @@ export const CONVENTION_PACKS: Record<ConventionPathKey, readonly string[]> = {
   ungovernedRoots: ["conformance_check"],
   // The baseline note is read by the debt and drift sources and the CLI, not by a pack (#493).
   baselineRel: [],
+  // The redirect rules are not paths and are never dead: an empty list means no redirect is
+  // marked, and link_cycles then checks transclusions only (#663).
+  redirectKeys: [],
+  redirectTypes: [],
+  redirectPatterns: [],
 };
 
 function underAny(path: string, roots: readonly string[]): boolean {

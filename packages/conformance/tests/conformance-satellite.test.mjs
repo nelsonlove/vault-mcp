@@ -146,7 +146,8 @@ describe("settings adoption from the host (one shot)", () => {
     const next = adoptHostSettings({ ...DEFAULT_PLUGIN_SETTINGS, config: {} }, hostSettings, {});
     assert.equal(next.adoptedFromHost, true);
     // The host's record predates the shape pack's key, which adopts blank (dead until the operator names the folder).
-    assert.deepEqual(next.vaultConventions, { ...hostSettings.vaultConventions, fileclassesRoot: "" });
+    // The redirect rules (#663) adopt empty: the host never had them.
+    assert.deepEqual(next.vaultConventions, { ...hostSettings.vaultConventions, fileclassesRoot: "", redirectKeys: [], redirectTypes: [], redirectPatterns: [] });
     assert.deepEqual(next.config, { staleAfterDays: 30, debtBudget: 5, strictBudget: true, registerDir: "Out", registerMaxRows: 10 });
     assert.deepEqual([...ADOPTABLE_CONFIG_KEYS].sort(), ["debtBudget", "registerDir", "registerMaxRows", "staleAfterDays", "strictBudget"]);
     assert.equal(adoptHostSettings(next, hostSettings, {}), null, "latched: never again");
