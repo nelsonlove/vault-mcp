@@ -91,7 +91,12 @@ export type FindingCore = Pick<Finding, "script" | "check" | "target" | "kind" |
  * Build a finding from what a pack computed and the pack's entry for the check.
  * `disposition` defaults to `nonconforming`, which is what a pack's finding is.
  */
-export function makeFinding(core: FindingCore, meta: FindingMeta, disposition: FindingDisposition = "nonconforming"): Finding {
+export function makeFinding(core: FindingCore, meta: FindingMeta | undefined, disposition: FindingDisposition = "nonconforming"): Finding {
+  // A code with no table entry cannot come from typed code, but a provider written in JS (or one that casts its
+  // code) can send one. That one finding is then marked as unclassified and indeterminate; the rest of its pack is kept.
+  if (meta === undefined) {
+    return { ...core, basis: `No contract is declared for check '${core.check}' of '${core.script}'.`, class: "implementation", severity: "warning", disposition: "indeterminate" };
+  }
   return { ...core, basis: meta.basis, class: meta.class, severity: meta.severity, disposition };
 }
 

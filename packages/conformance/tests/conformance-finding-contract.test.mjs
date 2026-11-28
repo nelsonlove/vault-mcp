@@ -157,6 +157,7 @@ describe("a whole run over a fixture vault", () => {
       for (const f of res.findings) assertContract(f, findingKey(f));
       // The dead conventions of a fixture vault are indeterminate: the packs that read them did not run.
       const dead = res.findings.filter((f) => f.check === "dead_convention");
+      assert.ok(dead.length > 0, "the fixture vault has dead conventions");
       for (const f of dead) assert.equal(f.disposition, "indeterminate");
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -175,5 +176,14 @@ describe("a whole run over a fixture vault", () => {
     assert.equal(report.items[0].basis, META.basis);
     assert.equal(report.items[0].class, "instance");
     assert.equal(report.items[0].severity, "warning");
+    assert.equal(report.items[0].disposition, "nonconforming");
+  });
+
+  test("a code with no table entry degrades that one finding, never its pack", () => {
+    const f = makeFinding({ ...CORE, check: "from_a_js_provider" }, undefined);
+    assertContract(f, "unclassified");
+    assert.equal(f.disposition, "indeterminate");
+    assert.equal(f.class, "implementation");
+    assert.equal(findingKey(f), "vocab_findings|from_a_js_provider|Notes/A.md|rogue");
   });
 });

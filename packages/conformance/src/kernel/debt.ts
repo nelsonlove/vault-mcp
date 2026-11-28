@@ -9,7 +9,7 @@ import type { SkippedTerritory } from "./snapshot.js";
 // whole thing is deterministic and headless-testable. The MCP tool
 // (src/tools.ts) and the CLI compose it over a real run.
 
-import { findingKey, parseKey, type Finding, type FindingClass, type FindingSeverity } from "./finding.js";
+import { findingKey, parseKey, type Finding, type FindingClass, type FindingSeverity, type FindingDisposition } from "./finding.js";
 import type { DebtSidecar, DebtEntry } from "./debt-sidecar.js";
 
 /** One carried-debt line: its 4-tuple identity, the metadata (if any), and the
@@ -26,6 +26,7 @@ export interface DebtItem {
   basis: string;
   class: FindingClass;
   severity: FindingSeverity;
+  disposition: FindingDisposition;
   acceptedOn?: string;
   acceptedBy?: string;
   reason?: string;
@@ -193,7 +194,7 @@ export function buildDebtReport(opts: DebtReportOpts): DebtReport {
     const stale = staleAfter != null && ageDays != null && ageDays >= staleAfter;
     // Carried means live, so the live finding is there: its contract fields ride on the item.
     const live = liveByKey.get(key)!;
-    const item: DebtItem = { ...parsed, key, basis: live.basis, class: live.class, severity: live.severity };
+    const item: DebtItem = { ...parsed, key, basis: live.basis, class: live.class, severity: live.severity, disposition: live.disposition };
     if (meta.acceptedOn) item.acceptedOn = meta.acceptedOn;
     if (meta.acceptedBy) item.acceptedBy = meta.acceptedBy;
     if (meta.reason) item.reason = meta.reason;

@@ -36,7 +36,7 @@ export function schemePack(instances: SchemeInstance[]): RulePack {
       for (const instance of instances) {
         for (const f of schemeFindings(instance, snapshot.paths)) {
           out.push(
-            makeFinding({ script: SCHEME_PACK_ID, check: f.code, target: f.path, kind: "", detail: f.detail }, SCHEME_META[f.code]),
+            makeFinding({ script: SCHEME_PACK_ID, check: f.code, target: f.path, kind: "", detail: f.detail }, SCHEME_META[f.code] as FindingMeta | undefined),
           );
         }
       }

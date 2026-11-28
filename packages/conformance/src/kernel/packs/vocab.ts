@@ -53,7 +53,7 @@ export function vocabPack(providers: VocabularyProvider[]): RulePack {
       const toFinding = (f: VocabFinding): Finding =>
         makeFinding(
           { script: VOCAB_PACK_ID, check: f.code, target: f.path ?? f.token, kind: f.token, detail: f.detail },
-          VOCAB_META[f.code],
+          VOCAB_META[f.code] as FindingMeta | undefined,
         );
       const out: Finding[] = vocabularyFindings(providers).map(toFinding);
       for (const note of snapshot.notes) {

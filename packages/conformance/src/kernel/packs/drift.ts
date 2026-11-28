@@ -76,7 +76,8 @@ import { firstSegment, hasDotOrTrashSegment, isUnderscoreRoot } from "./legacy-s
 
 export const DRIFT_PACK_ID = "drift_audit";
 
-/** The finding contract per drift letter (#663). L's severity is set per key (created warning, modified info) at the emit site. */
+/** The finding contract per drift letter (#663). L's severity here is its created-key severity; the modified key is info,
+ * set at the emit site from the same 00.92 table the check walks (`[["created", "warning"], ["modified", "info"]]`). */
 export const DRIFT_META = {
   E: { basis: "A uid belongs to one note.", class: "reference", severity: "error" },
   J: { basis: "A category number is claimed by one folder.", class: "physical-location", severity: "error" },

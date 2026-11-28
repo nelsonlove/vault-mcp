@@ -28,7 +28,7 @@ export const STE_PACK_ID = "ste_lint";
 
 /** The finding contract of the STE check (#663). */
 export const STE_META = {
-  editable: { basis: "An editable note's prose keeps to the Simplified Technical English word list.", class: "instance", severity: "info" },
+  editable: { basis: "An editable note's prose has no semicolon, modal verb, contraction or present-perfect form.", class: "instance", severity: "info" },
 } as const satisfies Record<string, FindingMeta>;
 
 /** The four mechanical checks, verbatim from ste_lint.py's CHECKS. `name`
