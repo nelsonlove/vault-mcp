@@ -120,6 +120,8 @@ export function makeResolver(paths: string[]): (link: string, from?: string) => 
         } else parts.push(seg);
       }
       t = parts.join("/");
+      // A relative link is a path, nothing else: it resolves exactly or not at all.
+      return byPath.get((t.toLowerCase().endsWith(".md") ? t : `${t}.md`).toLowerCase());
     }
     const want = (t.toLowerCase().endsWith(".md") ? t : `${t}.md`).toLowerCase();
     const exact = byPath.get(want);
@@ -146,9 +148,9 @@ export function makeResolver(paths: string[]): (link: string, from?: string) => 
 // comment blocks and HTML blocks, finds headings with their true text, and
 // finds `^id` blocks as Obsidian reads them. On the lines it leaves visible,
 // this pack blanks what is still not rendered as text inline: code spans of
-// any number of backticks, and `%% … %%` and `<!-- … -->` closed on the same
-// line. (An unclosed `<!--` in the middle of a line is plain text, as in
-// CommonMark.) Blanking keeps every column.
+// any number of backticks, and `%% … %%` and `<!-- … -->` opened in the
+// middle of a line, carried to their close but never past the paragraph's end
+// (see blankInline). Blanking keeps every column.
 
 interface BodyLine {
   /** The line as written. */
@@ -163,11 +165,31 @@ interface Scanned {
   length: number;
 }
 
-function blankInline(line: string): string {
+type OpenComment = "%%" | "-->" | null;
+
+/**
+ * Blank a visible line's inline code spans and inline comments. A comment
+ * opened in the middle of a line and not closed on it is carried to the next
+ * line, but only within its paragraph: the carry ends at a blank line (the
+ * caller resets it), so a comment that never closes hides at most one
+ * paragraph. Returns the scan line and the comment still open at its end.
+ */
+function blankInline(line: string, carried: OpenComment): [string, OpenComment] {
+  // Most lines hold nothing to blank: no walk, no copy.
+  if (carried === null && !line.includes("`") && !line.includes("%%") && !line.includes("<!--")) return [line, null];
   const blank = (x: string) => " ".repeat(x.length);
   let out = "";
   let i = 0;
+  let open: OpenComment = carried;
   while (i < line.length) {
+    if (open !== null) {
+      const close = line.indexOf(open, i);
+      if (close < 0) return [out + blank(line.slice(i)), open];
+      out += blank(line.slice(i, close + open.length));
+      i = close + open.length;
+      open = null;
+      continue;
+    }
     if (line[i] === "`") {
       let n = 0;
       while (line[i + n] === "`") n++;
@@ -181,32 +203,44 @@ function blankInline(line: string): string {
       }
       continue;
     }
-    let closed = false;
-    for (const [open, shut] of [["%%", "%%"], ["<!--", "-->"]] as const) {
-      if (!line.startsWith(open, i)) continue;
-      const close = line.indexOf(shut, i + open.length);
-      if (close >= 0) {
-        out += blank(line.slice(i, close + shut.length));
-        i = close + shut.length;
-        closed = true;
-      }
-      break;
+    if (line.startsWith("%%", i)) {
+      open = "%%";
+      out += "  ";
+      i += 2;
+      continue;
     }
-    if (closed) continue;
+    if (line.startsWith("<!--", i)) {
+      open = "-->";
+      out += "    ";
+      i += 4;
+      continue;
+    }
     out += line[i];
     i++;
   }
-  return out;
+  return [out, open];
 }
 
 function scanNote(text: string): Scanned {
   const norm = text.replace(/\r\n?/g, "\n");
   const outline = outlineNote(norm, { frontmatter: true });
+  let open: OpenComment = null;
   const lines: BodyLine[] = outline.lines.map((line, i) => {
-    if (outline.hidden[i]) return { text: line, scan: "" };
-    // A `%%` comment that closes on this line hides what comes before the close.
-    const from = outline.commentClose[i] >= 0 ? outline.commentClose[i] : 0;
-    return { text: line, scan: " ".repeat(from) + blankInline(line.slice(from)) };
+    // A `%%` comment block that closes on this line: the line is marked hidden, but Obsidian reads what
+    // follows the close as a new block, so that part is scanned.
+    const closeAt = outline.commentClose[i];
+    if (outline.hidden[i] && closeAt < 0) {
+      open = null;
+      return { text: line, scan: "" };
+    }
+    if (line.trim() === "") {
+      open = null;
+      return { text: line, scan: "" };
+    }
+    const from = closeAt >= 0 ? closeAt : 0;
+    const [rest, still] = blankInline(line.slice(from), open);
+    open = still;
+    return { text: line, scan: " ".repeat(from) + rest };
   });
   return { lines, outline, length: norm.length };
 }
@@ -237,25 +271,38 @@ function innerIndent(line: string): number {
   return rest.match(/^[ \t]*/)![0].replace(/\t/g, "    ").length;
 }
 
+/** A list item's marker line, also inside a callout or quote. */
 const LIST_MARKER = /^(\s*>)*\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
 
 /**
- * The lines [start, end] (inclusive) of the block `^id` names, from core's
- * `findBlock`. One addition: an id on a list item names the item with its
- * nested children (lines indented deeper, also inside a callout), as Obsidian
- * shows it; `findBlock` stops at the item's own line, which is right for a
- * patch and too short for an embed.
+ * The lines [start, end] (inclusive) of the block `^id` names, or undefined
+ * when the note has no such block. Ids compare lowercased, as Obsidian keys
+ * its block cache.
+ *   - An id on a list item's line names that item with its nested children
+ *     (lines indented deeper, past blank lines in a loose list, also inside a
+ *     callout), as Obsidian shows it. Siblings are not part of it.
+ *   - Otherwise the block is core's `findBlock` result, under the rule of core's
+ *     `resolveBlock`: the id must end its block (or stand alone after it), since
+ *     Obsidian takes an id in the middle of a paragraph as no block at all.
  */
 function blockRange(note: Scanned, id: string): [number, number] | undefined {
-  const b = findBlock(note.outline, (x) => x === id);
+  const want = id.toLowerCase();
+  const b = findBlock(note.outline, (x) => x.toLowerCase() === want);
   if (!b) return undefined;
-  let end = Math.max(b.endLine - 1, b.anchorLine);
   const lines = note.outline.lines;
-  if (!b.standalone && LIST_MARKER.test(lines[b.startLine])) {
-    const ind = innerIndent(lines[b.startLine]);
-    while (end + 1 < lines.length && !note.outline.headingLine[end + 1] && lines[end + 1].trim() !== "" && innerIndent(lines[end + 1]) > ind) end++;
+  if (!b.standalone && LIST_MARKER.test(lines[b.anchorLine])) {
+    const ind = innerIndent(lines[b.anchorLine]);
+    let end = b.anchorLine;
+    for (let j = b.anchorLine + 1; j < lines.length; j++) {
+      if (note.outline.headingLine[j]) break;
+      if (lines[j].replace(/^(\s*>)+\s?/, "").trim() === "") continue;
+      if (innerIndent(lines[j]) <= ind) break;
+      end = j;
+    }
+    return [b.anchorLine, end];
   }
-  return [b.startLine, end];
+  if (!(b.standalone || b.anchorLine === b.endLine - 1)) return undefined;
+  return [b.startLine, b.endLine - 1];
 }
 
 interface Embed {
@@ -272,8 +319,11 @@ function embeds(lines: BodyLine[]): Embed[] {
   const out: Embed[] = [];
   lines.forEach((l, i) => {
     for (const m of l.scan.matchAll(EMBED)) {
+      // The match is found on the scan line (so an embed in code is skipped), and read from the line as
+      // written at the same columns, so a heading anchor keeps its inline code.
+      const written = l.text.slice(m.index! + 3, m.index! + m[0].length - 2);
       // `\|` is the alias bar inside a table cell.
-      const inner = m[1].replace(/\\\|/g, "|").split("|")[0];
+      const inner = written.replace(/\\\|/g, "|").split("|")[0];
       const hash = inner.indexOf("#");
       const note = hash < 0 ? inner : inner.slice(0, hash);
       let frag = hash < 0 ? "" : inner.slice(hash + 1);
@@ -285,6 +335,8 @@ function embeds(lines: BodyLine[]): Embed[] {
         frag = parts.length ? parts[parts.length - 1] : "";
         anchor = frag === "" ? "" : `#${frag}`;
       }
+      // `![[ ]]` (or `![[#]]`) names nothing: it is no embed, not a whole-note embed of the note it sits in.
+      if (note.trim() === "" && anchor === "") continue;
       out.push({ line: i, note: note.trim(), anchor });
     }
   });

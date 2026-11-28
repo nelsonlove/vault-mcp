@@ -157,9 +157,40 @@ describe("transclusion cycles", () => {
     assert.equal(run({ "A.md": "Type <!-- to start a comment.\n\n![[B]]\n", "B.md": "![[A]]\n" }).length, 1);
   });
 
-  test("headings that differ only inside code keep their own sections", () => {
-    const fs = run({ "A.md": "![[B#Use `b` here]]\n", "B.md": "## Use `a` here\n\n![[A]]\n\n## Use `b` here\n\ntext\n" });
-    assert.deepEqual(fs, []);
+  test("headings that differ only inside code keep their own sections (#666 review 3: a positive case too)", () => {
+    assert.deepEqual(run({ "A.md": "![[B#Use `b` here]]\n", "B.md": "## Use `a` here\n\n![[A]]\n\n## Use `b` here\n\ntext\n" }), [], "the `b` section does not embed A");
+    const loop = run({ "A.md": "![[B#Use `b` here]]\n", "B.md": "## Use `a` here\n\ntext\n\n## Use `b` here\n\n![[A]]\n" });
+    assert.deepEqual(keys(loop), ["link_cycles|transclusion_cycle|A.md|A.md -> B.md#Use `b` here"], "the `b` section embeds A: a loop");
+  });
+
+  test("round 3: a callout list item's sibling is not part of its block", () => {
+    assert.deepEqual(run({ "A.md": "![[B#^x]]\n", "B.md": "> - item ^x\n> - sibling ![[A]]\n" }), []);
+  });
+
+  test("round 3: an id in the middle of a paragraph names no block", () => {
+    assert.deepEqual(run({ "A.md": "![[B#^x]]\n", "B.md": "line ^x\nmore ![[A]]\n" }), []);
+  });
+
+  test("round 3: an embed after a comment block's closing %% counts", () => {
+    assert.equal(run({ "A.md": "![[B]]\n", "B.md": "%%\nhidden\n%% ![[A]]\n" }).length, 1);
+  });
+
+  test("round 3: a comment opened mid-line hides to its close within the paragraph", () => {
+    assert.deepEqual(run({ "A.md": "![[B]]\n", "B.md": "text <!-- note\n![[A]]\n-->\n" }), []);
+    assert.deepEqual(run({ "A.md": "![[B]]\n", "B.md": "text %% note\n![[A]]\n%%\n" }), []);
+    assert.equal(run({ "A.md": "![[B]]\n", "B.md": "text <!-- never closed\n\n![[A]]\n" }).length, 1, "the carry ends at the paragraph");
+  });
+
+  test("round 3: a relative link resolves exactly or not at all", () => {
+    assert.deepEqual(run({ "x/A.md": "![[./B]]\n", "z/x/B.md": "![[x/A]]\n" }), []);
+  });
+
+  test("round 3: block ids compare without regard to case", () => {
+    assert.equal(run({ "A.md": "![[B#^ABC]]\n", "B.md": "x ![[A]] ^abc\n" }).length, 1);
+  });
+
+  test("round 3: a loose list's child after a blank line is part of the item", () => {
+    assert.equal(run({ "A.md": "![[B#^x]]\n", "B.md": "- item ^x\n\n  - child ![[A]]\n" }).length, 1);
   });
 
   test("a relative link resolves from the linking note's folder", () => {
@@ -312,5 +343,12 @@ describe("the pack in a whole run", () => {
 describe("list-item blocks inside a callout", () => {
   test("a child under a callout list item belongs to the item's block (#666 review 2)", () => {
     assert.equal(run({ "A.md": "![[B#^x]]\n", "B.md": "> - item ^x\n>   - child ![[A]]\n" }).length, 1);
+  });
+});
+
+describe("found on the real vault", () => {
+  test("an empty ![[ ]] (here inside an image's alt text) is no embed, not a self-embed", () => {
+    assert.deepEqual(run({ "A.md": "![Embed a base with ![[ ]] notation.](https://example.com/x.jpg)\n" }), []);
+    assert.deepEqual(run({ "A.md": "![[#]]\n" }), []);
   });
 });
