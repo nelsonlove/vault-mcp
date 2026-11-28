@@ -45,7 +45,7 @@
 // its members) changes the group, so the old key clears and the larger group is
 // NEW: the loop it reports really did grow.
 
-import { stripLeadingFrontmatter } from "@vault-mcp/core";
+import { findBlock, findHeadingSection, outlineNote, type NoteOutline } from "@vault-mcp/core";
 import { makeFinding, type Finding, type FindingMeta } from "../finding.js";
 import type { RulePack, SourceFile, VaultSnapshot } from "../rule-pack.js";
 import { requireSources } from "../rule-pack.js";
@@ -85,10 +85,11 @@ function dir(p: string): string {
  * Resolve a link's note part the way Obsidian picks a note, case-insensitive:
  *   1. an exact vault path (with or without `.md`);
  *   2. else every note whose path ends with the link (a bare name is a path ending too);
- *      of those, the one in the linking note's own folder, else the one with the
- *      shortest path, else the first by path. This is Obsidian's order as observed
- *      (same folder first, then nearest the root); when Obsidian would break a
- *      remaining tie differently, a cycle can be reported on the other copy.
+ *      of those, the one in the linking note's own folder, else the one whose path
+ *      is the shortest string, else the first by path. Obsidian's own order for a
+ *      name several notes share is not checked here; when it breaks a tie
+ *      differently, a cycle can be reported on the other copy.
+ * A link starting `./` or `../` is joined to the linking note's folder first.
  * Undefined when no note matches. Only `.md` paths are notes, and paths under a
  * dot folder are not in the vault Obsidian shows, so they never win a link.
  */
@@ -100,12 +101,26 @@ export function makeResolver(paths: string[]): (link: string, from?: string) => 
     const lp = p.toLowerCase();
     if (!byPath.has(lp)) byPath.set(lp, p);
     const b = base(lp);
-    byBase.set(b, [...(byBase.get(b) ?? []), p]);
+    const list = byBase.get(b);
+    if (list) list.push(p);
+    else byBase.set(b, [p]);
   }
   return (link: string, from?: string) => {
     let t = link.trim();
     if (t === "") return undefined;
     if (t.startsWith("/")) t = t.slice(1);
+    else if ((t.startsWith("./") || t.startsWith("../")) && from !== undefined) {
+      // A relative link (Obsidian's "relative path" link format) is joined to the linking note's folder.
+      const parts = dir(from) === "" ? [] : dir(from).split("/");
+      for (const seg of t.split("/")) {
+        if (seg === "." || seg === "") continue;
+        if (seg === "..") {
+          if (parts.length === 0) return undefined;
+          parts.pop();
+        } else parts.push(seg);
+      }
+      t = parts.join("/");
+    }
     const want = (t.toLowerCase().endsWith(".md") ? t : `${t}.md`).toLowerCase();
     const exact = byPath.get(want);
     if (exact) return exact;
@@ -124,156 +139,76 @@ export function makeResolver(paths: string[]): (link: string, from?: string) => 
 }
 
 // ── body scanning ──────────────────────────────────────────────────────────────
+//
+// Block structure comes from core's `outlineNote`, the one parser the patch
+// tools use (#593): it hides the front matter, code fences (also inside a
+// callout, quote or list item, closed with their container), `$$` math, `%%`
+// comment blocks and HTML blocks, finds headings with their true text, and
+// finds `^id` blocks as Obsidian reads them. On the lines it leaves visible,
+// this pack blanks what is still not rendered as text inline: code spans of
+// any number of backticks, and `%% … %%` and `<!-- … -->` closed on the same
+// line. (An unclosed `<!--` in the middle of a line is plain text, as in
+// CommonMark.) Blanking keeps every column.
 
 interface BodyLine {
   /** The line as written. */
   text: string;
-  /** The line with code and comments blanked out, for link scanning. */
+  /** The line with code and comments blanked out, for link scanning; "" on a hidden line. */
   scan: string;
 }
 
-/** A line's blockquote and callout markers (`> `, `>> `), which a fence inside a callout sits behind. */
-function quotePrefix(line: string): string {
-  const m = line.match(/^(\s*>)+\s?/);
-  return m ? m[0] : "";
+interface Scanned {
+  lines: BodyLine[];
+  outline: NoteOutline;
+  length: number;
 }
 
-/**
- * The body's lines (frontmatter removed), each with what is not rendered as text
- * blanked: fenced code (also inside a callout or quote), inline code spans of any
- * number of backticks, Obsidian comments (`%% … %%`) and HTML comments
- * (`<!-- … -->`), each on one line or across lines. An embed in any of them is
- * not an embed. Blanking keeps every column, so line numbers stay true.
- */
-function bodyLines(text: string): BodyLine[] {
-  const body = stripLeadingFrontmatter(text).replace(/\r\n?/g, "\n");
-  const out: BodyLine[] = [];
-  let fence: string | null = null;
-  let comment: "%%" | "-->" | null = null;
-  const blank = (s: string) => " ".repeat(s.length);
-  for (const line of body.split("\n")) {
-    const q = quotePrefix(line);
-    const rest = line.slice(q.length);
-    const m = rest.match(/^\s*(`{3,}|~{3,})/);
-    if (fence !== null) {
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
-      out.push({ text: line, scan: "" });
-      continue;
-    }
-    if (comment === null && m) {
-      fence = m[1];
-      out.push({ text: line, scan: "" });
-      continue;
-    }
-    // Walk the line once, blanking code spans and comments, and carrying an open comment to the next line.
-    let scan = "";
-    let i = 0;
-    while (i < line.length) {
-      if (comment !== null) {
-        const end = line.indexOf(comment, i);
-        if (end < 0) {
-          scan += blank(line.slice(i));
-          i = line.length;
-          break;
-        }
-        scan += blank(line.slice(i, end + comment.length));
-        i = end + comment.length;
-        comment = null;
-        continue;
-      }
-      if (line.startsWith("%%", i)) {
-        comment = "%%";
-        scan += "  ";
-        i += 2;
-        continue;
-      }
-      if (line.startsWith("<!--", i)) {
-        comment = "-->";
-        scan += "    ";
-        i += 4;
-        continue;
-      }
-      if (line[i] === "`") {
-        let n = 0;
-        while (line[i + n] === "`") n++;
-        const ticks = "`".repeat(n);
-        const close = line.indexOf(ticks, i + n);
-        if (close >= 0) {
-          scan += blank(line.slice(i, close + n));
-          i = close + n;
-          continue;
-        }
-        scan += line.slice(i, i + n);
+function blankInline(line: string): string {
+  const blank = (x: string) => " ".repeat(x.length);
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let n = 0;
+      while (line[i + n] === "`") n++;
+      const close = line.indexOf("`".repeat(n), i + n);
+      if (close >= 0) {
+        out += blank(line.slice(i, close + n));
+        i = close + n;
+      } else {
+        out += line.slice(i, i + n);
         i += n;
-        continue;
       }
-      scan += line[i];
-      i++;
+      continue;
     }
-    out.push({ text: line, scan });
+    let closed = false;
+    for (const [open, shut] of [["%%", "%%"], ["<!--", "-->"]] as const) {
+      if (!line.startsWith(open, i)) continue;
+      const close = line.indexOf(shut, i + open.length);
+      if (close >= 0) {
+        out += blank(line.slice(i, close + shut.length));
+        i = close + shut.length;
+        closed = true;
+      }
+      break;
+    }
+    if (closed) continue;
+    out += line[i];
+    i++;
   }
   return out;
 }
 
-interface Heading {
-  level: number;
-  text: string;
-  /** First line of the section (the heading line itself). */
-  start: number;
-  /** Last line of the section, inclusive. */
-  end: number;
-}
-
-function headings(lines: BodyLine[]): Heading[] {
-  const hs: Heading[] = [];
-  lines.forEach((l, i) => {
-    const m = l.scan.match(/^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/);
-    if (m) hs.push({ level: m[1].length, text: m[2].trim(), start: i, end: lines.length - 1 });
+function scanNote(text: string): Scanned {
+  const norm = text.replace(/\r\n?/g, "\n");
+  const outline = outlineNote(norm, { frontmatter: true });
+  const lines: BodyLine[] = outline.lines.map((line, i) => {
+    if (outline.hidden[i]) return { text: line, scan: "" };
+    // A `%%` comment that closes on this line hides what comes before the close.
+    const from = outline.commentClose[i] >= 0 ? outline.commentClose[i] : 0;
+    return { text: line, scan: " ".repeat(from) + blankInline(line.slice(from)) };
   });
-  for (let i = 0; i < hs.length; i++) {
-    for (let j = i + 1; j < hs.length; j++) {
-      if (hs[j].level <= hs[i].level) {
-        hs[i].end = hs[j].start - 1;
-        break;
-      }
-    }
-  }
-  return hs;
-}
-
-function indentOf(s: string): number {
-  return s.match(/^[ \t]*/)![0].replace(/\t/g, "    ").length;
-}
-
-/**
- * The lines of the block that `^id` names:
- *   - on a list item, the item and its nested children (lines indented deeper, to the next line that is not);
- *   - on a line holding only `^id`, the block just above it (a table, a quote or callout, a paragraph), past one blank line;
- *   - else the paragraph the id ends.
- */
-function blockRange(lines: BodyLine[], id: string): [number, number] | undefined {
-  const re = new RegExp(`(^|\\s)\\^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
-  const at = lines.findIndex((l) => re.test(l.scan));
-  if (at < 0) return undefined;
-  const stop = (i: number) => lines[i].scan.trim() === "" || /^#{1,6}\s/.test(lines[i].scan);
-  if (lines[at].scan.trim() === `^${id}`) {
-    let e = at - 1;
-    if (e >= 0 && lines[e].scan.trim() === "") e--;
-    if (e < 0 || stop(e)) return [at, at];
-    let s = e;
-    while (s > 0 && !stop(s - 1)) s--;
-    return [s, at];
-  }
-  const body = lines[at].scan.replace(/^(\s*>)+\s?/, "");
-  if (/^\s*([-*+]|\d+[.)])\s/.test(body)) {
-    const ind = indentOf(lines[at].scan);
-    let e = at;
-    while (e + 1 < lines.length && lines[e + 1].scan.trim() !== "" && indentOf(lines[e + 1].scan) > ind) e++;
-    return [at, e];
-  }
-  let s = at;
-  while (s > 0 && !stop(s - 1)) s--;
-  return [s, at];
+  return { lines, outline, length: norm.length };
 }
 
 /**
@@ -284,6 +219,43 @@ function blockRange(lines: BodyLine[], id: string): [number, number] | undefined
  */
 function headingKey(t: string): string {
   return t.replace(/[#|^:%[\]]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** The lines [start, end] (inclusive) of the heading section a link names, and its heading's true text. */
+function headingRange(note: Scanned, wanted: string): { text: string; range: [number, number] } | undefined {
+  const want = headingKey(wanted);
+  const h = note.outline.headings.find((x) => headingKey(x.heading) === want);
+  if (!h) return undefined;
+  const sec = findHeadingSection(note.outline, note.length, h.heading);
+  if (!sec) return undefined;
+  return { text: h.heading, range: [h.line, sec.endLine - 1] };
+}
+
+/** A line's indent after its blockquote and callout markers, tabs as four spaces. */
+function innerIndent(line: string): number {
+  const rest = line.replace(/^(\s*>)+\s?/, "");
+  return rest.match(/^[ \t]*/)![0].replace(/\t/g, "    ").length;
+}
+
+const LIST_MARKER = /^(\s*>)*\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+
+/**
+ * The lines [start, end] (inclusive) of the block `^id` names, from core's
+ * `findBlock`. One addition: an id on a list item names the item with its
+ * nested children (lines indented deeper, also inside a callout), as Obsidian
+ * shows it; `findBlock` stops at the item's own line, which is right for a
+ * patch and too short for an embed.
+ */
+function blockRange(note: Scanned, id: string): [number, number] | undefined {
+  const b = findBlock(note.outline, (x) => x === id);
+  if (!b) return undefined;
+  let end = Math.max(b.endLine - 1, b.anchorLine);
+  const lines = note.outline.lines;
+  if (!b.standalone && LIST_MARKER.test(lines[b.startLine])) {
+    const ind = innerIndent(lines[b.startLine]);
+    while (end + 1 < lines.length && !note.outline.headingLine[end + 1] && lines[end + 1].trim() !== "" && innerIndent(lines[end + 1]) > ind) end++;
+  }
+  return [b.startLine, end];
 }
 
 interface Embed {
@@ -324,11 +296,6 @@ function embeds(lines: BodyLine[]): Embed[] {
 /** A node's label: the note path, plus `#Heading` or `#^block` for a section or a block. */
 function label(path: string, anchor: string): string {
   return anchor === "" ? path : anchor.startsWith("^") ? `${path}#${anchor}` : `${path}${anchor}`;
-}
-
-interface NoteInfo {
-  lines: BodyLine[];
-  heads: Heading[];
 }
 
 /** Strongly connected components with a cycle in them (Tarjan, iterative): every component of two or more nodes, and every node with an edge to itself. */
@@ -387,13 +354,17 @@ function cmp(a: string, b: string): number {
 }
 
 /** The transclusion graph: an edge from every node containing an embed to the node it shows. */
-export function transclusionEdges(sources: SourceFile[], resolve: (link: string, from?: string) => string | undefined, cache?: Map<string, BodyLine[]>): Map<string, Set<string>> {
-  const info = new Map<string, NoteInfo>();
+export function transclusionEdges(
+  sources: SourceFile[],
+  resolve: (link: string, from?: string) => string | undefined,
+  cache?: Map<string, Scanned>,
+): Map<string, Set<string>> {
+  const info = new Map<string, Scanned>();
   const raw: { from: string; embed: Embed }[] = [];
   for (const s of sources) {
-    const lines = cache?.get(s.path) ?? bodyLines(s.text);
-    info.set(s.path, { lines, heads: headings(lines) });
-    for (const e of embeds(lines)) raw.push({ from: s.path, embed: e });
+    const note = cache?.get(s.path) ?? scanNote(s.text);
+    info.set(s.path, note);
+    for (const e of embeds(note.lines)) raw.push({ from: s.path, embed: e });
   }
   // Pass 1: the nodes that are embedded (every target), resolved to a note and, where named, a section or block that exists.
   type Target = { path: string; anchor: string; range: [number, number] };
@@ -402,21 +373,20 @@ export function transclusionEdges(sources: SourceFile[], resolve: (link: string,
   for (const { from, embed } of raw) {
     const path = embed.note === "" ? from : resolve(embed.note, from);
     if (path === undefined) continue;
-    const ni = info.get(path);
-    if (!ni) continue; // a Markdown path outside the scanned sources: no body to follow
+    const note = info.get(path);
+    if (!note) continue; // a Markdown path outside the scanned sources: no body to follow
     let anchor = "";
-    let range: [number, number] = [0, ni.lines.length - 1];
+    let range: [number, number] = [0, note.lines.length - 1];
     if (embed.anchor.startsWith("^")) {
-      const r = blockRange(ni.lines, embed.anchor.slice(1));
+      const r = blockRange(note, embed.anchor.slice(1));
       if (!r) continue;
       anchor = embed.anchor;
       range = r;
     } else if (embed.anchor.startsWith("#")) {
-      const want = headingKey(embed.anchor.slice(1));
-      const h = ni.heads.find((x) => headingKey(x.text) === want);
+      const h = headingRange(note, embed.anchor.slice(1));
       if (!h) continue;
       anchor = `#${h.text}`;
-      range = [h.start, h.end];
+      range = h.range;
     }
     const to: Target = { path, anchor, range };
     resolved.push({ from, line: embed.line, to });
@@ -438,8 +408,7 @@ export function transclusionEdges(sources: SourceFile[], resolve: (link: string,
       if (t.anchor !== "" && line >= t.range[0] && line <= t.range[1]) add(label(from, t.anchor), toLabel);
     }
   }
-  // A whole note contains all its sections, so showing a section of a note shows nothing the whole note does not,
-  // but the reverse is not true: there is no edge from a section to its whole note.
+  // A whole note contains all its sections, but there is no edge from a section to its whole note.
   return edges;
 }
 
@@ -449,7 +418,7 @@ export function redirectEdges(
   notes: VaultSnapshot["notes"],
   rules: RedirectRules,
   resolve: (link: string, from?: string) => string | undefined,
-  cache?: Map<string, BodyLine[]>,
+  cache?: Map<string, Scanned>,
 ): Map<string, Set<string>> {
   const edges = new Map<string, Set<string>>();
   if (rules.keys.length === 0 && rules.types.length === 0 && rules.patterns.length === 0) return edges;
@@ -460,11 +429,13 @@ export function redirectEdges(
     if (typeof s !== "string") return undefined;
     const m = s.match(/\[\[([^\]]+?)\]\]/);
     const inner = m ? m[1] : s;
-    return inner.split("|")[0].split("#")[0].trim() || undefined;
+    return inner.replace(/\\\|/g, "|").split("|")[0].split("#")[0].trim() || undefined;
   };
   for (const s of sources) {
     const front = fm.get(s.path) ?? null;
-    const lines = cache?.get(s.path) ?? bodyLines(s.text);
+    // Scanned only when a body rule needs it.
+    let scanned: BodyLine[] | undefined;
+    const lines = (): BodyLine[] => (scanned ??= (cache?.get(s.path) ?? scanNote(s.text)).lines);
     let link: string | undefined;
     for (const k of rules.keys) {
       if (front && k in front) link = linkInner(front[k]);
@@ -473,7 +444,7 @@ export function redirectEdges(
     if (!link && front && rules.types.length) {
       const types = Array.isArray(front.type) ? front.type : [front.type];
       if (types.some((t) => typeof t === "string" && rules.types.includes(t.trim()))) {
-        for (const l of lines) {
+        for (const l of lines()) {
           const m = l.scan.match(/(?<!!)\[\[([^\]]+?)\]\]/);
           if (m) {
             link = linkInner(`[[${m[1]}]]`);
@@ -483,7 +454,7 @@ export function redirectEdges(
       }
     }
     if (!link && patterns.length) {
-      outer: for (const l of lines) {
+      outer: for (const l of lines()) {
         for (const re of patterns) {
           const m = l.scan.match(re);
           if (m && m[1]) {
@@ -526,7 +497,7 @@ export function cyclesPack(rules: RedirectRules = NO_REDIRECTS): RulePack {
       const sources = requireSources(snapshot, CYCLES_PACK_ID).filter((s) => !hasDotOrTrashSegment(s.path));
       const resolve = makeResolver(snapshot.paths);
       // Each body is split and scanned once, for both graphs.
-      const cache = new Map(sources.map((src) => [src.path, bodyLines(src.text)] as const));
+      const cache = new Map(sources.map((src) => [src.path, scanNote(src.text)] as const));
       const out: Finding[] = [];
       const emit = (check: keyof typeof CYCLES_META, comp: string[], what: string) => {
         const members = [...comp].sort(cmp);

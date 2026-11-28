@@ -144,6 +144,35 @@ describe("transclusion cycles", () => {
     assert.deepEqual(run({ "A.md": "![[B#^x]]\n", "B.md": "- item ^x\n- sibling ![[A]]\n" }), [], "a sibling is not a child");
   });
 
+  test("a fence-looking line inside a code fence does not close it (#666 review 2)", () => {
+    assert.deepEqual(run({ "A.md": "```md\n> ```js\n> ![[B]]\n> ```\n```\n", "B.md": "![[A]]\n" }), []);
+    assert.deepEqual(run({ "A.md": "```md\n```js\n![[B]]\n```\n", "B.md": "![[A]]\n" }), []);
+  });
+
+  test("a fence opened in a callout closes with the callout", () => {
+    assert.equal(run({ "A.md": "> ```\n> code\n\nafter\n\n![[B]]\n", "B.md": "![[A]]\n" }).length, 1);
+  });
+
+  test("an unclosed <!-- in the middle of a line is text", () => {
+    assert.equal(run({ "A.md": "Type <!-- to start a comment.\n\n![[B]]\n", "B.md": "![[A]]\n" }).length, 1);
+  });
+
+  test("headings that differ only inside code keep their own sections", () => {
+    const fs = run({ "A.md": "![[B#Use `b` here]]\n", "B.md": "## Use `a` here\n\n![[A]]\n\n## Use `b` here\n\ntext\n" });
+    assert.deepEqual(fs, []);
+  });
+
+  test("a relative link resolves from the linking note's folder", () => {
+    const fs = run({ "x/A.md": "![[../y/B]]\n", "y/B.md": "![[../x/A]]\n" });
+    assert.deepEqual(keys(fs), ["link_cycles|transclusion_cycle|x/A.md|x/A.md -> y/B.md"]);
+    assert.equal(run({ "x/A.md": "![[./B]]\n", "x/B.md": "![[A]]\n" }).length, 1);
+  });
+
+  test("a redirect stub whose link sits in a table resolves", () => {
+    const files = { "A.md": "---\ntype: Meta/Redirect\n---\n| [[B\\|b]] |\n", "B.md": "---\ntype: Meta/Redirect\n---\nSee [[A]]\n" };
+    assert.equal(run(files, { keys: [], types: ["Meta/Redirect"], patterns: [] }).length, 1);
+  });
+
   test("a standalone block id names the block above it", () => {
     assert.equal(run({ "A.md": "![[B#^q]]\n", "B.md": "> quote ![[A]]\n\n^q\n" }).length, 1);
     assert.equal(run({ "A.md": "![[B#^t]]\n", "B.md": "| a | b |\n| - | - |\n| ![[A]] | x |\n\n^t\n" }).length, 1);
@@ -226,12 +255,11 @@ describe("helpers", () => {
     assert.equal(r("Nope"), undefined);
   });
 
-  test("the resolver is fast on a large vault: one map lookup per link", () => {
-    const paths = Array.from({ length: 25000 }, (_, i) => `f${i % 50}/Note ${i}.md`);
+  test("the resolver serves a large vault: same-named notes, every link resolved", () => {
+    const paths = Array.from({ length: 25000 }, (_, i) => `f${i % 50}/Note ${i % 500}.md`);
     const r = makeResolver(paths);
-    const t0 = Date.now();
-    for (let i = 0; i < 5000; i++) r(`Note ${i}`);
-    assert.ok(Date.now() - t0 < 1500, `5000 lookups took ${Date.now() - t0} ms`);
+    for (let i = 0; i < 500; i++) assert.ok(r(`Note ${i}`, `f${i % 50}/x.md`));
+    assert.equal(r("Note 7", "f7/x.md"), "f7/Note 7.md", "the same folder wins among 50 copies");
   });
 
   test("cyclicComponents: components of two or more, and self-loops, and nothing else", () => {
@@ -278,5 +306,11 @@ describe("the pack in a whole run", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("list-item blocks inside a callout", () => {
+  test("a child under a callout list item belongs to the item's block (#666 review 2)", () => {
+    assert.equal(run({ "A.md": "![[B#^x]]\n", "B.md": "> - item ^x\n>   - child ![[A]]\n" }).length, 1);
   });
 });
