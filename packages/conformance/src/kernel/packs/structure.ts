@@ -43,7 +43,7 @@ export const STRUCTURE_PACK_ID = "conformance_check";
 export const STRUCTURE_META = {
   "UNRESOLVED-INCLUDE": { basis: "Every include in a blueprint resolves to a blueprint.", class: "contract", severity: "error" },
   "NO-BLUEPRINT": { basis: "A note's blueprint link resolves to a blueprint.", class: "reference", severity: "error" },
-  DROPPED: { basis: "A note keeps only the H2 headings its blueprint emits.", class: "instance", severity: "warning" },
+  DROPPED: { basis: "A note keeps only the H2 headings its blueprint emits.", class: "managed-state", severity: "warning" },
 } as const satisfies Record<string, FindingMeta>;
 
 /** Where the blueprint registry lives (conformance_check.py's BP_ROOTS).

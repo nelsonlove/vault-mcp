@@ -81,7 +81,7 @@ export const DRIFT_PACK_ID = "drift_audit";
 export const DRIFT_META = {
   E: { basis: "A uid belongs to one note.", class: "reference", severity: "error" },
   J: { basis: "A category number is claimed by one folder.", class: "physical-location", severity: "error" },
-  K: { basis: "A governed note carries a uid.", class: "reference", severity: "error" },
+  K: { basis: "A governed note carries a uid.", class: "instance", severity: "error" },
   L: { basis: "A governed note's created and modified keys are present date stamps.", class: "instance", severity: "warning" },
 } as const satisfies Record<string, FindingMeta>;
 type DriftLetter = keyof typeof DRIFT_META;

@@ -21,7 +21,7 @@ export const SCHEME_PACK_ID = "scheme_findings";
 /** The finding contract per scheme code (#663). Keyed by the kernel's code union. */
 export const SCHEME_META: Record<SchemeFinding["code"], FindingMeta> = {
   misfiled: { basis: "A note sits in the folder its address names.", class: "physical-location", severity: "warning" },
-  duplicate_address: { basis: "An address belongs to one note.", class: "reference", severity: "error" },
+  duplicate_address: { basis: "An address belongs to one note.", class: "physical-location", severity: "error" },
   malformed_name: { basis: "A note's name follows its scheme's address pattern.", class: "physical-location", severity: "warning" },
   unaddressed: { basis: "A note in an addressed scope carries an address.", class: "physical-location", severity: "info" },
   name_colon: { basis: "A file name contains no colon.", class: "physical-location", severity: "warning" },
