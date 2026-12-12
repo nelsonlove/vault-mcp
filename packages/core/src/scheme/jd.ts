@@ -591,6 +591,22 @@ export function jdProvider(cfg: JdConfig): ScopeProvider {
       return null;
     },
 
+    // Every distinct validly-positioned folder for the container, in listing
+    // order; `expectedFolder` above is its first entry. Two or more means the
+    // vault itself is inconsistent, and no single answer exists (#663).
+    expectedFolderCandidates(addr: Address, notes: string[]): string[] {
+      if (addr.levels.length < 2) return [];
+      const containerToken = addr.levels[addr.levels.length - 2];
+      const out: string[] = [];
+      for (const note of notes) {
+        const hit = scopesAlongPath(note, cfg).find((entry) => entry.scope.token === containerToken);
+        if (!hit) continue;
+        const folder = folderSegments(note).slice(0, hit.index + 1).join("/");
+        if (!out.includes(folder)) out.push(folder);
+      }
+      return out;
+    },
+
     // category scope: lowest unused two-digit content decimal (nextContentDecimal;
     //   .00-.09 reserved BY DEFAULT — the floor is config-driven,
     //   JdConfig.contentDecimalFloor, verbatim only in its default of 10 — and

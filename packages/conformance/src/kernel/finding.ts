@@ -76,6 +76,21 @@ export const FINDING_DISPOSITIONS: readonly FindingDisposition[] = [
   "failed",
 ];
 
+/**
+ * The one fix a finding's rule allows, when exactly one answer follows from
+ * declared authority (01.52, "A checker may repair only when one answer
+ * follows from declared authority"). The checker NAMES it and applies
+ * nothing: a person or an agent makes the change through the normal write
+ * tools (Nelson's B on the repair question, 2026-12-12). A finding with more
+ * than one possible answer carries no repair. Not in the key.
+ */
+export interface FindingRepair {
+  /** The declaration that makes this the only answer, in plain words. */
+  authority: string;
+  /** The exact change. One kind today: move a note to the one folder its address names. */
+  change: { op: "move"; path: string; to: string };
+}
+
 /** The per-check part of the contract: what a pack declares once per check code. */
 export interface FindingMeta {
   /** The rule the check tested, stated plainly. Generic on purpose: a vault's own rule note is not named here. */
@@ -121,6 +136,8 @@ export interface Finding {
   severity: FindingSeverity;
   /** What the check concluded; excluded from the key. */
   disposition: FindingDisposition;
+  /** The one allowed fix, when exactly one exists; excluded from the key. */
+  repair?: FindingRepair;
 }
 
 const SEP = "|";

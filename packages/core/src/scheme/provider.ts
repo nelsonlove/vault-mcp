@@ -82,6 +82,15 @@ export interface SchemeFinding {
   code: "misfiled" | "duplicate_address" | "malformed_name" | "unaddressed" | "name_colon" | "name_trailing_space";
   path: string;
   detail: string;
+  /**
+   * On a `misfiled` finding only, and only when the provider can tell that
+   * exactly ONE folder can hold the address (`expectedFolderCandidates`
+   * returns one) and no note already sits at `<folder>/<basename>`: the path
+   * the note would have there. Absent when two or more folders qualify, when
+   * the destination is taken, or when the provider cannot list candidates:
+   * then more than one answer could be right, and none is offered (#663).
+   */
+  moveTo?: string;
 }
 
 /**
@@ -138,6 +147,15 @@ export interface ScopeProvider {
    * folders) must not be naively memoized this way — that provider would need
    * its own cache key, or no caching at the call site at all. */
   expectedFolder(addr: Address, notes: string[]): string | null;
+
+  /**
+   * Optional: every distinct folder that could hold `addr`'s container, in
+   * listing order. `expectedFolder` returns the first of these; a caller that
+   * must know whether the answer is UNIQUE (a repair, #663) reads this. Same
+   * memoization contract as `expectedFolder`: it depends only on the
+   * container token.
+   */
+  expectedFolderCandidates?(addr: Address, notes: string[]): string[];
 
   /** The next unused address within `scope`, given `notes`. Null when the
    * capability is absent (`capabilities.allocate === false`) or the scope is

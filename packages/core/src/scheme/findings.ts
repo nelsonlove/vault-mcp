@@ -31,6 +31,18 @@ function folderOf(path: string): string {
  * different `notes` listings or require a cache-invalidation story the
  * provider interface doesn't have. Scoped to one `schemeFindings` call: a
  * fresh cache per invocation, never carried across calls or vaults. */
+/** The candidate folders per container token, or null when the provider cannot list them. Same keying as below. */
+function makeCandidatesCache(provider: ScopeProvider, notes: string[]) {
+  const cache = new Map<string, string[] | null>();
+  return (addr: Address): string[] | null => {
+    if (!provider.expectedFolderCandidates) return null;
+    if (addr.levels.length < 2) return provider.expectedFolderCandidates(addr, notes);
+    const token = addr.levels[addr.levels.length - 2];
+    if (!cache.has(token)) cache.set(token, provider.expectedFolderCandidates(addr, notes));
+    return cache.get(token) ?? null;
+  };
+}
+
 function makeExpectedFolderCache(provider: ScopeProvider, notes: string[]) {
   const cache = new Map<string, string | null>();
   return (addr: Address): string | null => {
@@ -85,6 +97,8 @@ export function schemeFindings(instance: SchemeInstance, notes: string[]): Schem
   const findings: SchemeFinding[] = [];
   const firstClaimant = new Map<string, string>(); // formatted address -> first path to claim it
   const expectedFolderOf = makeExpectedFolderCache(provider, visible);
+  const candidatesOf = makeCandidatesCache(provider, visible);
+  const taken = new Set(visible);
 
   for (const path of visible) {
     const nameFindings = provider.validateName(basenameOf(path)).map((f) => ({ ...f, path }));
@@ -129,11 +143,16 @@ export function schemeFindings(instance: SchemeInstance, notes: string[]): Schem
     const expected = expectedFolderOf(addr);
     const actual = folderOf(path);
     if (expected !== null && expected !== actual) {
-      findings.push({
+      const f: SchemeFinding = {
         code: "misfiled",
         path,
         detail: `expected folder '${expected}', found in '${actual}'`,
-      });
+      };
+      // One answer only: exactly one folder qualifies, and its slot is free.
+      const candidates = candidatesOf(addr);
+      const dest = `${expected}/${basenameOf(path)}`;
+      if (candidates !== null && candidates.length === 1 && candidates[0] === expected && !taken.has(dest)) f.moveTo = dest;
+      findings.push(f);
     }
   }
 

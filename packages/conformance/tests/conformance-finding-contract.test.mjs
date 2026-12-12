@@ -187,3 +187,36 @@ describe("a whole run over a fixture vault", () => {
     assert.equal(findingKey(f), "vocab_findings|from_a_js_provider|Notes/A.md|rogue");
   });
 });
+
+describe("the repair field (#663 step 3, Nelson's B: the fix is named, never applied)", () => {
+  test("a misfiled note whose address names one free folder carries the move as its repair", async () => {
+    const { schemePack } = await import("../src/kernel/packs/scheme.ts");
+    const { makeRegistry } = await import("@vault-mcp/core");
+    const instances = makeRegistry([{ id: "jd", provider: "johnny-decimal" }]).instances();
+    const paths = ["00-09 System/06 Agent tooling/06.11 A.md", "00-09 System/Inbox/06.20 Oops.md"];
+    const fs = schemePack(instances).run({ notes: [], paths });
+    const f = fs.find((x) => x.check === "misfiled");
+    assert.ok(f, "reported misfiled");
+    assert.deepEqual(f.repair.change, { op: "move", path: "00-09 System/Inbox/06.20 Oops.md", to: "00-09 System/06 Agent tooling/06.20 Oops.md" });
+    assert.match(f.repair.authority, /scheme 'jd'.*exactly one folder, '00-09 System\/06 Agent tooling'/);
+    assert.equal(findingKey(f), "scheme_findings|misfiled|00-09 System/Inbox/06.20 Oops.md|", "the repair is not in the key");
+    for (const other of fs.filter((x) => x !== f)) assert.equal(other.repair, undefined, other.check);
+  });
+
+  test("two folders claiming the category: the note is misfiled, and no repair is offered", async () => {
+    const { schemePack } = await import("../src/kernel/packs/scheme.ts");
+    const { makeRegistry } = await import("@vault-mcp/core");
+    const instances = makeRegistry([{ id: "jd", provider: "johnny-decimal" }]).instances();
+    const paths = ["00-09 System/06 Agent tooling/06.11 A.md", "00-09 System/06 Misfiled/06.20 Oops.md"];
+    const f = schemePack(instances).run({ notes: [], paths }).find((x) => x.check === "misfiled");
+    assert.ok(f);
+    assert.equal(f.repair, undefined);
+  });
+
+  test("a debt item carries its live finding's repair", () => {
+    const repair = { authority: "x", change: { op: "move", path: "a.md", to: "b/a.md" } };
+    const f = { ...makeFinding(CORE, META), repair };
+    const report = buildDebtReport({ live: [f], baselineKeys: new Set([findingKey(f)]), sidecar: { entries: {} }, now: new Date("2026-12-12T00:00:00Z") });
+    assert.deepEqual(report.items[0].repair, repair);
+  });
+});

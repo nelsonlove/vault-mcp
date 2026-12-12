@@ -167,3 +167,54 @@ describe("schemeFindings — expectedFolder memoization does not change results"
     assert.match(findings[0].detail, /00-09 System\/06 Misfiled/);
   });
 });
+
+// #663: a misfiled note gets `moveTo` only when exactly ONE folder can hold its address and that slot is free.
+describe("schemeFindings — misfiled moveTo (one answer only, #663)", () => {
+  test("one folder qualifies and the slot is free: moveTo names the note's path there", () => {
+    for (const wrong of ["00-09 System/Inbox/06.20 Oops.md", "00-09 System/07 Other/06.20 Oops.md"]) {
+      const f = schemeFindings(instance, ["00-09 System/06 Agent tooling/06.11 A.md", wrong]).find((x) => x.code === "misfiled");
+      assert.equal(f.moveTo, "00-09 System/06 Agent tooling/06.20 Oops.md", wrong);
+    }
+  });
+
+  test("the misfiled note's own folder is a second home for its category: no moveTo (which folder is right is not known)", () => {
+    // In NOTES, '06 Misfiled' is itself a validly-positioned category-06 folder, so two folders claim 06.
+    const f = schemeFindings(instance, NOTES).find((x) => x.code === "misfiled");
+    assert.equal(f.moveTo, undefined);
+  });
+
+  test("two folders qualify for the container: no moveTo (more than one answer)", () => {
+    const notes = [
+      "00-09 System/06 Agent tooling/06.11 A.md",
+      "00-09 System/06 Other name/06.12 B.md", // a second validly-positioned folder for category 06
+      "00-09 System/06 Misfiled/06.20 Oops.md",
+    ];
+    const misfiled = schemeFindings(instance, notes).filter((x) => x.code === "misfiled");
+    assert.ok(misfiled.length >= 1, "the note is still reported misfiled");
+    for (const f of misfiled) assert.equal(f.moveTo, undefined, f.path);
+  });
+
+  test("the slot is taken by a note of the same name: no moveTo", () => {
+    const notes = [
+      "00-09 System/06 Agent tooling/06.11 A.md",
+      "00-09 System/06 Agent tooling/06.20 Oops.md",
+      "00-09 System/06 Misfiled/06.20 Oops.md",
+    ];
+    const f = schemeFindings(instance, notes).find((x) => x.code === "misfiled" && x.path === "00-09 System/06 Misfiled/06.20 Oops.md");
+    assert.ok(f, "still reported misfiled");
+    assert.equal(f.moveTo, undefined);
+  });
+
+  test("a provider that cannot list candidates offers no moveTo", () => {
+    const base = jdProvider(FIXTURE_JD_CONFIG);
+    const { expectedFolderCandidates, ...rest } = base;
+    void expectedFolderCandidates;
+    const f = schemeFindings({ ...instance, provider: rest }, NOTES).find((x) => x.code === "misfiled");
+    assert.ok(f);
+    assert.equal(f.moveTo, undefined);
+  });
+
+  test("only misfiled findings carry moveTo", () => {
+    for (const f of schemeFindings(instance, NOTES)) if (f.code !== "misfiled") assert.equal(f.moveTo, undefined, f.code);
+  });
+});

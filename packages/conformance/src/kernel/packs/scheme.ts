@@ -35,9 +35,20 @@ export function schemePack(instances: SchemeInstance[]): RulePack {
       const out: Finding[] = [];
       for (const instance of instances) {
         for (const f of schemeFindings(instance, snapshot.paths)) {
-          out.push(
-            makeFinding({ script: SCHEME_PACK_ID, check: f.code, target: f.path, kind: "", detail: f.detail }, SCHEME_META[f.code] as FindingMeta | undefined),
+          const finding = makeFinding(
+            { script: SCHEME_PACK_ID, check: f.code, target: f.path, kind: "", detail: f.detail },
+            SCHEME_META[f.code] as FindingMeta | undefined,
           );
+          // A misfiled note whose address names exactly one folder, with that slot free (the kernel sets
+          // `moveTo` only then): the fix is named, never applied.
+          if (f.code === "misfiled" && f.moveTo) {
+            const folder = f.moveTo.slice(0, f.moveTo.lastIndexOf("/"));
+            finding.repair = {
+              authority: `scheme '${instance.id}': the note's address names exactly one folder, '${folder}'`,
+              change: { op: "move", path: f.path, to: f.moveTo },
+            };
+          }
+          out.push(finding);
         }
       }
       return out;
