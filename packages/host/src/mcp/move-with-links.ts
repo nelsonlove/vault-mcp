@@ -105,13 +105,75 @@ export interface MoveWithLinksOptions {
   isRecord?: IsRecord;
 }
 
+/** The shortest ASCII run of a needle that the byte scan will search for. A shorter run matches too many notes to be worth a scan. */
+const MIN_PROBE = 3;
+
+/**
+ * The longest run of ASCII bytes in a lower-cased needle, as bytes: what the byte
+ * scan looks for. Null when the needle has no run of MIN_PROBE bytes (a name
+ * written wholly outside ASCII): then bytes cannot decide and the text is read.
+ */
+export function probeOf(needle: string): Uint8Array | null {
+  let best = "";
+  for (const run of needle.split(/[^\x00-\x7f]+/)) if (run.length > best.length) best = run;
+  if (best.length < MIN_PROBE) return null;
+  const out = new Uint8Array(best.length);
+  for (let i = 0; i < best.length; i++) out[i] = best.charCodeAt(i);
+  return out;
+}
+
+/**
+ * For each probe (lower-case ASCII), whether `bytes` (a note as UTF-8) hold it in
+ * any ASCII case. `toLowerCase` turns two characters outside ASCII into an ASCII
+ * letter (U+0130 into "i" plus a mark, U+212A into "k"); a note that holds either
+ * returns null, "bytes cannot decide", so the caller reads its text. With that,
+ * a note whose lower-cased text holds a needle is never reported as false for
+ * that needle's probe.
+ */
+export function bytesHold(bytes: Uint8Array, probes: Uint8Array[]): boolean[] | null {
+  const n = bytes.length;
+  for (let i = 0; i < n; i++) {
+    const b = bytes[i];
+    if (b === 0xc4 && bytes[i + 1] === 0xb0) return null; // U+0130
+    if (b === 0xe2 && bytes[i + 1] === 0x84 && bytes[i + 2] === 0xaa) return null; // U+212A
+  }
+  return probes.map((probe) => {
+    const m = probe.length;
+    const p0 = probe[0];
+    const P0 = p0 >= 97 && p0 <= 122 ? p0 - 32 : p0;
+    outer: for (let i = 0, last = n - m; i <= last; i++) {
+      const b = bytes[i];
+      if (b !== p0 && b !== P0) continue;
+      for (let j = 1; j < m; j++) {
+        let c = bytes[i + j];
+        if (c >= 65 && c <= 90) c += 32;
+        if (c !== probe[j]) continue outer;
+      }
+      return true;
+    }
+    return false;
+  });
+}
+
 /**
  * Note text by path, read lazily. An entry is used only while the file's mtime
  * and size are what they were when it was read, so a write by anyone (another
  * plugin, the editor, a sync) makes the next move read the note again.
+ *
+ * It also answers "may this note name one of these needles?" from the note's
+ * BYTES (#675): a move looks at every note in the vault, and reading each one
+ * as a string to lower-case it allocated about 2 GB per move on a 24,000-note
+ * vault. `mayName` reads the bytes once, tests them for every needle registered
+ * so far, and keeps only which of them were found; the caller then reads the
+ * text of the few notes that may name the note. Register the needles of every
+ * item of a batch before its first move and the batch reads the vault once.
  */
 export class TextCache {
   private readonly map = new Map<string, { text: string; mtime: number; size: number }>();
+  /** Probe key (the probe's text) to its bytes, for every needle registered. */
+  private readonly probes = new Map<string, Uint8Array>();
+  /** Per note: which probes its bytes hold (null: bytes cannot decide), and how many probes were registered when it was scanned. */
+  private readonly scans = new Map<string, { mtime: number; size: number; probes: number; hits: Set<string> | null }>();
   constructor(private readonly app: App) {}
   async get(f: TFile): Promise<string> {
     const hit = this.map.get(f.path);
@@ -121,9 +183,47 @@ export class TextCache {
     this.map.set(f.path, { text, ...stat });
     return text;
   }
+  /**
+   * Register needles (as `needles()` returns them) and get their probe keys.
+   * Null when any needle has no usable ASCII run: then every note's text is read, as before #675.
+   */
+  register(names: string[]): string[] | null {
+    const keys: string[] = [];
+    for (const name of names) {
+      const probe = probeOf(name);
+      if (!probe) return null;
+      const key = String.fromCharCode(...probe);
+      if (!this.probes.has(key)) this.probes.set(key, probe);
+      if (!keys.includes(key)) keys.push(key);
+    }
+    return keys;
+  }
+  /**
+   * False only when the note's bytes show that its lower-cased text holds none of
+   * the needles behind `keys`. True means "read the text and look": the bytes hold
+   * one, cannot decide, or cannot be read as bytes here.
+   */
+  async mayName(f: TFile, keys: string[] | null): Promise<boolean> {
+    if (keys === null) return true;
+    const readBinary = (this.app.vault as unknown as { readBinary?: (f: TFile) => Promise<ArrayBuffer> }).readBinary;
+    if (typeof readBinary !== "function") return true;
+    let scan = this.scans.get(f.path);
+    if (!scan || scan.mtime !== f.stat.mtime || scan.size !== f.stat.size || scan.probes !== this.probes.size) {
+      const stat = { mtime: f.stat.mtime, size: f.stat.size };
+      const order = [...this.probes.keys()];
+      const found = bytesHold(new Uint8Array(await readBinary.call(this.app.vault, f)), order.map((k) => this.probes.get(k)!));
+      scan = { ...stat, probes: order.length, hits: found && new Set(order.filter((_, i) => found[i])) };
+      this.scans.set(f.path, scan);
+    }
+    const hits = scan.hits;
+    return hits === null || keys.some((k) => hits.has(k));
+  }
   /** Drop a note this move rewrote: its next read comes from the vault. */
-  forget(path: string): void { this.map.delete(path); }
-  rename(from: string, to: string): void { const t = this.map.get(from); this.map.delete(from); if (t !== undefined) this.map.set(to, t); }
+  forget(path: string): void { this.map.delete(path); this.scans.delete(path); }
+  rename(from: string, to: string): void {
+    const t = this.map.get(from); this.map.delete(from); if (t !== undefined) this.map.set(to, t);
+    const s = this.scans.get(from); this.scans.delete(from); if (s !== undefined) this.scans.set(to, s);
+  }
 }
 
 interface Plan {
@@ -138,7 +238,7 @@ interface Plan {
 const lower = (s: string) => s.toLowerCase();
 
 /** The forms a link to `name` may take in a note's text: as written, `%20`-encoded, and URI-encoded, each in both Unicode normal forms. */
-function needles(name: string): string[] {
+export function needles(name: string): string[] {
   const out = new Set<string>();
   for (const n of [name.normalize("NFC"), name.normalize("NFD")]) {
     out.add(lower(n));
@@ -161,8 +261,10 @@ function cacheIsFresh(app: App, f: TFile): boolean {
  */
 export async function hasTextLinkers(app: App, file: TFile, texts: TextCache = new TextCache(app)): Promise<boolean> {
   const names = needles(file.basename);
+  const keys = texts.register(names);
   for (const src of app.vault.getMarkdownFiles()) {
     if (src === file) continue;
+    if (!(await texts.mayName(src, keys))) continue;
     const t = lower(await texts.get(src));
     if (!names.some((n) => t.includes(n))) continue;
     if (parseLinks(await texts.get(src)).some((l) => resolves(app, l.linkpath, src.path) === file)) return true;
@@ -213,7 +315,10 @@ export async function moveWithLinks(app: App, file: TFile, to: string, opts: Mov
     // A record by its key travels with it; by folder, it stays a record only if it lands in a record folder too.
     // An un-archived note is living at its new path, so its links are healed as any other.
     movedIsRecord = isRecord(oldPath, ownText) && isRecord(to, ownText);
+    const keys = texts.register(names);
     for (const src of app.vault.getMarkdownFiles()) {
+      // The bytes say which notes may name the note; only those are read as text (#675).
+      if (!(await texts.mayName(src, keys))) continue;
       const text = await texts.get(src);
       const t = lower(text);
       if (!names.some((n) => t.includes(n))) continue;
