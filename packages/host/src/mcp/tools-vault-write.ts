@@ -9,7 +9,7 @@
 
 import { UnsafeNameError, assertLinkRewriteAllowed } from "@vault-mcp/core";
 import { assertMoveName } from "./name-checks.js";
-import { moveWithLinks, needles, TextCache, type LinkCheck, type MoveWithLinksOptions } from "./move-with-links.js";
+import { moveWithLinks, TextCache, type LinkCheck, type MoveWithLinksOptions } from "./move-with-links.js";
 import { recordTest, type RecordRules } from "./records.js";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -136,8 +136,6 @@ export function registerVaultWriteTools(server: McpServer, app: App, ctx: VaultW
       const errors: Array<{ from: string; to: string; error: string }> = [];
       // One read of the vault's text for the whole batch (see TextCache).
       const texts = new TextCache(app);
-      // Every item's needles first, so the first move's scan of the vault's bytes serves the whole batch (#675).
-      for (const { from } of moves) texts.register(needles(from.replace(/^.*\//, "").replace(/\.md$/i, "")));
       const isRecord = recordTest(ctx.recordIdentification);
       for (const { from, to } of moves) {
         try {
