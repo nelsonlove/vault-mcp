@@ -259,6 +259,52 @@ describe("moveWithLinks", () => {
     assert.equal(r.ok, true, JSON.stringify(r));
   });
 
+  test("#675 review: a properties block Obsidian could not parse (it lists no property then) sends the note to the text, and its link is rewritten", async () => {
+    const { app, text } = fakeApp({ "A/Old.md": "x\n", "S/Bad.md": "---\ntitle: Foo: bar\nup: \"[[Old]]\"\n---\nbody\n" });
+    // What Obsidian holds for a note whose YAML failed: a leading yaml section, no frontmatter, no property links.
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Bad.md" ? { sections: [{ type: "yaml" }], frontmatterPosition: {} } : null);
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(text.get("S/Bad.md"), "---\ntitle: Foo: bar\nup: \"[[New]]\"\n---\nbody\n");
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
+  test("#675 review: an unquoted property link, which YAML reads as a list in a list, sends the note to the text", async () => {
+    const { app, text } = fakeApp({ "A/Smith, John.md": "x\n", "S/Rel.md": "---\nrelated: [[Smith, John]]\n---\nbody\n" });
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Rel.md" ? { frontmatter: { related: [["Smith", "John"]] }, frontmatterPosition: {} } : null);
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Smith, John.md"), "B/Jones, Ann.md");
+    assert.equal(text.get("S/Rel.md"), "---\nrelated: [[Jones, Ann]]\n---\nbody\n");
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
+  test("#675 review: a name with a double quote inside a longer property string is found (the name test reads the values, not their JSON)", async () => {
+    const name = 'The "big" plan';
+    const { app, text } = fakeApp({ [`A/${name}.md`]: "x\n", "S/Q.md": `---\ndescription: 'see [[${name}]] first'\n---\nbody\n` });
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Q.md" ? { frontmatter: { description: `see [[${name}]] first` }, frontmatterPosition: {} } : null);
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath(`A/${name}.md`), "B/New.md");
+    assert.equal(text.get("S/Q.md"), "---\ndescription: 'see [[New]] first'\n---\nbody\n");
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
+  test("#675 review: properties that are not a mapping send the note to the text; plain properties without the name do not", async () => {
+    const { app } = fakeApp({ "A/Old.md": "x\n", "S/List.md": "body [[Old]]\n", "S/Plain.md": "nothing\n" });
+    app.metadataCache.getFileCache = (f) => (f.path === "S/List.md" ? { frontmatter: ["a", "b"] } : f.path === "S/Plain.md" ? { frontmatter: { tags: ["x", "y"], n: 3, deep: { k: "v" } } } : null);
+    const read = [];
+    const cachedRead = app.vault.cachedRead;
+    app.vault.cachedRead = async (f) => { read.push(f.path); return cachedRead(f); };
+    await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.ok(read.includes("S/List.md"));
+    assert.ok(!read.includes("S/Plain.md"));
+  });
+
+  test("#675 review: a note Obsidian's parse says links the note is a candidate even when no needle matches its text (a link written with %28 and %29)", async () => {
+    const { app, text } = fakeApp({ "A/Note (1).md": "x\n", "S/Enc.md": "see [x](../A/Note%20%281%29.md)\n" });
+    // Obsidian's parse of the note: one link, held decoded.
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Enc.md" ? { links: [{ link: "../A/Note (1).md" }] } : null);
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Note (1).md"), "B/Other.md");
+    assert.ok(!text.get("S/Enc.md").includes("Note"), text.get("S/Enc.md"));
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
   test("#675: a parsed note whose shape cannot be read (a link entry with no link text) is read as text, never skipped", async () => {
     const { app, text } = fakeApp(
       { "A/Old.md": "x\n", "S/Odd.md": "a [[Old]]\n" },

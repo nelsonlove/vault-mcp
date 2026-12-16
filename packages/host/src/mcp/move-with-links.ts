@@ -55,7 +55,7 @@ export interface LinkCheck {
   /** Links rewritten, and in which notes (the moved note's own relative links included). Visible notes only. */
   links_rewritten: number;
   files_rewritten: string[];
-  /** Notes read because their text names the note, and how many of them the index had not caught up with. */
+  /** Notes read and kept as candidates (Obsidian's parse says they link the note, or their text names it), and how many of them the index had not caught up with. */
   candidates: number;
   stale_sources: number;
   /** A link that still names the old path and now resolves to nothing. */
@@ -90,9 +90,10 @@ export interface MoveWithLinksOptions {
   /** Which paths the caller may see named; others are counted in `hidden`. Default: all. */
   visible?: (path: string) => boolean;
   /**
-   * The vault's text, read once and shared by the moves of one batch. The scan
-   * reads every note (about 1 to 2 s on a 22,000-note vault), so a batch of 50
-   * moves would otherwise read the vault 50 times inside one 30 s queue slot.
+   * The text of the notes read so far, shared by the moves of one batch, so a
+   * note that several moves must read (a hub that links many of them, or a note
+   * whose cache entry is not current) is read once. Before #675 every move read
+   * every note, and this cache held the whole vault for the batch.
    */
   texts?: TextCache;
   /**
@@ -166,27 +167,65 @@ interface ParsedNote {
   embeds?: Array<{ link: string }>;
   frontmatterLinks?: Array<{ link: string }>;
   frontmatter?: unknown;
+  frontmatterPosition?: unknown;
+  sections?: Array<{ type?: string }>;
+}
+
+/**
+ * The text of a note's parsed properties, keys and values, one per line, for the
+ * name test. Null when the properties cannot stand in for the text as written:
+ * they are not a mapping, or a list holds a list. An unquoted `key: [[A, B]]` is
+ * YAML for a list in a list, which splits the name and may turn a part into a
+ * number, so only the text can say whether it names the note.
+ */
+function propertiesText(frontmatter: unknown): string | null {
+  if (typeof frontmatter !== "object" || frontmatter === null || Array.isArray(frontmatter)) return null;
+  const out: string[] = [];
+  const walk = (v: unknown, inList: boolean): boolean => {
+    if (Array.isArray(v)) {
+      if (inList) return false;
+      return v.every((x) => walk(x, true));
+    }
+    if (typeof v === "object" && v !== null) {
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) { out.push(k); if (!walk(x, false)) return false; }
+      return true;
+    }
+    if (v !== null && v !== undefined) out.push(String(v));
+    return true;
+  };
+  return walk(frontmatter, false) ? lower(out.join("\n")) : null;
 }
 
 /**
  * Whether a note may link `file`, from Obsidian's own parse of it (#675), so the
  * find step does not read every note in the vault as text for every move.
  *
- * - `null`: Obsidian has not parsed the note's current text (its cache entry is
- *   missing or older than the file). The caller reads the text, as before #675:
- *   a note written moments ago is the risk the ruling of 2026-09-29 named.
- * - `true`: a link, embed or property link in the parsed note resolves to `file`
- *   now, or the note's properties hold the note's name (a link inside a longer
+ * - `null`: the parse cannot answer, and the caller reads the text, as before
+ *   #675. That is the case when Obsidian has not parsed the note's current text
+ *   (its cache entry is missing or older than the file: a note written moments
+ *   ago is the risk the ruling of 2026-09-29 named), when the note has a
+ *   properties block that Obsidian could not parse (it then lists no property
+ *   and no property link), and when the parsed properties cannot stand in for
+ *   the text (`propertiesText`).
+ * - `"link"`: a link, embed or property link in the parsed note resolves to
+ *   `file` now. The caller reads the text and takes the links from it; it does
+ *   not also ask for the note's name in the text, because a link can be written
+ *   in a form no needle has (`%28` for a parenthesis).
+ * - `"name"`: the note's properties hold the note's name (a link inside a longer
  *   property string is not a property link, so Obsidian does not list it). The
- *   caller reads the text and finds the links there, as before.
- * - `false`: neither. The note is not read.
+ *   caller reads the text and looks, as before.
+ * - `false`: none of these. The note is not read.
  *
- * What this gives up: a link in a note's BODY that vault-mcp's parser reads and
- * Obsidian's does not. Such a note is no longer found while its cache entry is
- * current. The damage check and `obsidian_check_links` still report a link that
- * no longer resolves once Obsidian has indexed the move.
+ * What this gives up, and NOTHING REPORTS IT: a link that vault-mcp's parser
+ * reads in a note's text and Obsidian's parse does not hold (in the body, or in
+ * a YAML comment), while the note's cache entry is current. Such a note is not
+ * read, so the link keeps the old name; step 4 checks only the notes that were
+ * planned, and `obsidian_check_links` lists only links Obsidian parsed. The
+ * second cost is a window: `cacheIsFresh` compares the cache entry with the
+ * file's stat as Obsidian holds it, so a note changed on disk outside Obsidian
+ * counts as current until Obsidian's watcher has seen the change.
  */
-function parsedNoteNames(app: App, src: TFile, file: TFile, names: string[]): boolean | null {
+function parsedNoteNames(app: App, src: TFile, file: TFile, names: string[]): "link" | "name" | false | null {
   if (!cacheIsFresh(app, src)) return null;
   const parsed = app.metadataCache.getFileCache(src) as ParsedNote | null;
   if (!parsed) return null;
@@ -194,29 +233,37 @@ function parsedNoteNames(app: App, src: TFile, file: TFile, names: string[]): bo
     for (const l of group ?? []) {
       if (typeof l?.link !== "string") return null;
       const hash = l.link.indexOf("#");
-      if (resolves(app, hash < 0 ? l.link : l.link.slice(0, hash), src.path) === file) return true;
+      if (resolves(app, hash < 0 ? l.link : l.link.slice(0, hash), src.path) === file) return "link";
     }
   }
-  if (parsed.frontmatter !== undefined && parsed.frontmatter !== null) {
-    let properties: string;
-    try { properties = lower(JSON.stringify(parsed.frontmatter) ?? ""); } catch { return null; }
-    if (names.some((n) => properties.includes(n))) return true;
+  const hasProperties = parsed.frontmatter !== undefined && parsed.frontmatter !== null;
+  const hasBlock = parsed.frontmatterPosition !== undefined || parsed.sections?.[0]?.type === "yaml";
+  if (hasBlock && !hasProperties) return null;
+  if (hasProperties) {
+    const properties = propertiesText(parsed.frontmatter);
+    if (properties === null) return null;
+    if (names.some((n) => properties.includes(n))) return "name";
   }
   return false;
 }
 
 /**
- * True when any other note's CURRENT TEXT links to `file`: the same scan the
- * move's find step makes (every note whose text names it, parsed), so a link
- * written a moment ago counts although Obsidian's index has not caught up.
+ * True when any other note links to `file`, found as the move's find step finds
+ * it (#675): a note with a current cache entry is asked through Obsidian's parse
+ * (`parsedNoteNames`), any other note is read as text, and every note that is
+ * read is parsed here. So a link written a moment ago counts although Obsidian's
+ * index has not caught up.
  */
 export async function hasTextLinkers(app: App, file: TFile, texts: TextCache = new TextCache(app)): Promise<boolean> {
   const names = needles(file.basename);
   for (const src of app.vault.getMarkdownFiles()) {
     if (src === file) continue;
-    if (parsedNoteNames(app, src, file, names) === false) continue;
-    const t = lower(await texts.get(src));
-    if (!names.some((n) => t.includes(n))) continue;
+    const says = parsedNoteNames(app, src, file, names);
+    if (says === false) continue;
+    if (says !== "link") {
+      const t = lower(await texts.get(src));
+      if (!names.some((n) => t.includes(n))) continue;
+    }
     if (parseLinks(await texts.get(src)).some((l) => resolves(app, l.linkpath, src.path) === file)) return true;
   }
   return false;
@@ -267,10 +314,11 @@ export async function moveWithLinks(app: App, file: TFile, to: string, opts: Mov
     movedIsRecord = isRecord(oldPath, ownText) && isRecord(to, ownText);
     for (const src of app.vault.getMarkdownFiles()) {
       // Obsidian's parse of the note says whether it can link the note; only then, or when that parse is not current, is the text read (#675).
-      if (src !== file && parsedNoteNames(app, src, file, names) === false) continue;
+      const says = src === file ? null : parsedNoteNames(app, src, file, names);
+      if (says === false) continue;
       const text = await texts.get(src);
-      const t = lower(text);
-      if (!names.some((n) => t.includes(n))) continue;
+      // A note Obsidian's parse says links the note is a candidate whatever form the link is written in.
+      if (says !== "link" && !names.some((n) => lower(text).includes(n))) continue;
       check.candidates++;
       if (!cacheIsFresh(app, src)) check.stale_sources++;
       const edits = parseLinks(text).filter((l) => resolves(app, l.linkpath, src.path) === file);

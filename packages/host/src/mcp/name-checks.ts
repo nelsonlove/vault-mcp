@@ -5,9 +5,10 @@
 //
 // "No other note links to it" is decided exactly, not from Obsidian's index
 // alone (which lags behind recent writes): a resolved link in the index, a link
-// in any note's current text, or an unresolved link that the name would answer.
-// That costs a read of the vault, so it is done only when brackets decide the
-// outcome.
+// in a note (asked through Obsidian's parse where its cache entry is current,
+// read from the note's text otherwise, #675), or an unresolved link that the
+// name would answer. That walks every note, so it is done only when brackets
+// decide the outcome.
 
 import { TFile, TFolder, type App } from "obsidian";
 import { assertSyncSafeName, assertSyncSafeMove, hasInboundLinks, type ArchiveMatcher, type BracketContext } from "@vault-mcp/core";
