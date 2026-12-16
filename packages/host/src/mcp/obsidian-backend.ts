@@ -847,8 +847,9 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
       check = await moveWithLinks(this.app, file, toRel, {
         updateBacklinks: options.update_backlinks,
         ownLinks: false,
-        // An attachment is linked by its full name (`![[Scan.pdf]]`), so only notes whose text holds
-        // that name are parsed; a .base or .canvas keeps the basename scan it had (#580).
+        // An attachment is linked by its full name (`![[Scan.pdf]]`), so the name test (on a note's
+        // properties, or on its text when the note is read for it, #675) uses the full name; a
+        // .base or .canvas keeps the basename it had (#580).
         ...(file.extension === "base" || file.extension === "canvas" ? {} : { needleName: file.name }),
         visible: (p) => this.visible([p]).length === 1,
         isRecord: recordTest(this.recordIdentification),

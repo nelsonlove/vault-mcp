@@ -27,7 +27,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { installObsidianStub, TFile } from "./obsidian-stub.mjs";
+import { installObsidianStub, TFile, parseYaml } from "./obsidian-stub.mjs";
 
 const DIR = process.env.VAULT_MCP_DAMAGE_DIR;
 const ready = DIR && fs.existsSync(path.join(DIR, "export.json"));
@@ -180,7 +180,15 @@ function buildApp(exp, texts) {
     const e = exp.entries[p];
     if (!e) return null;
     const m = (l) => ({ link: l.link, original: l.original, position: { start: { offset: l.start }, end: { offset: l.end } } });
-    return { links: e.links.map(m), embeds: e.embeds.map(m), frontmatterLinks: e.frontmatterLinks };
+    // The properties, as the find step reads them (#675). A newer export carries Obsidian's own; for an older one they are parsed from the copied text, and a block that does not parse leaves none, as in Obsidian.
+    let frontmatter = e.frontmatter ?? null;
+    let block = e.frontmatterBlock === true;
+    if (!("frontmatterBlock" in e)) {
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.get(p) ?? "");
+      block = fm !== null;
+      if (fm) { try { const y = parseYaml(fm[1]); frontmatter = y && typeof y === "object" ? y : null; } catch { frontmatter = null; } }
+    }
+    return { links: e.links.map(m), embeds: e.embeds.map(m), frontmatterLinks: e.frontmatterLinks, ...(frontmatter !== null ? { frontmatter } : {}), ...(block ? { frontmatterPosition: {} } : {}) };
   };
   const caches = new Map([...text.keys()].map((p) => [p, cacheOf(p)]));
   const resolvedLinks = {};
