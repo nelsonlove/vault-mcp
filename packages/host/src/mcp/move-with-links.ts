@@ -318,7 +318,10 @@ export async function moveWithLinks(app: App, file: TFile, to: string, opts: Mov
       if (says === false) continue;
       const text = await texts.get(src);
       // A note Obsidian's parse says links the note is a candidate whatever form the link is written in.
-      if (says !== "link" && !names.some((n) => lower(text).includes(n))) continue;
+      if (says !== "link") {
+        const t = lower(text);
+        if (!names.some((n) => t.includes(n))) continue;
+      }
       check.candidates++;
       if (!cacheIsFresh(app, src)) check.stale_sources++;
       const edits = parseLinks(text).filter((l) => resolves(app, l.linkpath, src.path) === file);

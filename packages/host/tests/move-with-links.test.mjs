@@ -225,6 +225,28 @@ describe("moveWithLinks", () => {
     assert.equal(text.get("S/Hidden.md"), "a [[Old]]\n");
   });
 
+  test("#675 boundary: a link in a YAML comment (no property holds it) is not found while the note's cache entry is current", async () => {
+    // The second form of the same cost. The watcher window (a note changed on disk outside Obsidian still counts as current) has no test: this fake vault has no watcher.
+    const note = "---\n# see [[Old]] for why\nkind: x\n---\nbody\n";
+    const { app, text } = fakeApp({ "A/Old.md": "x\n", "S/Commented.md": note });
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Commented.md" ? { frontmatter: { kind: "x" }, frontmatterPosition: {} } : null);
+    await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(text.get("S/Commented.md"), note);
+  });
+
+  test("#675 review 2: when no note has a current cache entry, each note's text is lower-cased once, not once per needle", async () => {
+    const notes = { "A/Old Note.md": "x\n" };
+    for (let i = 0; i < 5; i++) notes[`Z/N${i}.md`] = `nothing ${i}\n`;
+    const { app } = fakeApp(notes);
+    for (const k of Object.keys(app.metadataCache.fileCache)) delete app.metadataCache.fileCache[k];
+    const lowered = new Map();
+    const real = String.prototype.toLowerCase;
+    String.prototype.toLowerCase = function () { const v = String(this); if (v.startsWith("nothing ")) lowered.set(v, (lowered.get(v) ?? 0) + 1); return real.call(this); };
+    try { await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old Note.md"), "B/New.md"); } finally { String.prototype.toLowerCase = real; }
+    assert.equal(lowered.size, 5);
+    assert.deepEqual([...new Set(lowered.values())], [1], JSON.stringify([...lowered]));
+  });
+
   test("#675: the same link is found when the note's cache entry is missing, since the text is read then", async () => {
     const { app, text } = fakeApp(
       { "A/Old.md": "x\n", "S/Hidden.md": "a [[Old]]\n" },
