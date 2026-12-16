@@ -10,13 +10,19 @@
 // the area moves of 2026-09-29 took 6 to 25 minutes each.
 //
 // What it does instead:
-//   1. FIND every note that may link the note, from its TEXT: every markdown
-//      note whose text contains the note's name (as written, `%20`-encoded, or
-//      in either Unicode normal form) is read and parsed. The text is always
-//      current, so a note written moments before (its index entry still stale —
-//      the risk the ruling named) is found like any other, and so are links
-//      Obsidian's index does not track (a link inside a frontmatter string). The
-//      index (`resolvedLinks`) is used only as a cross-check.
+//   1. FIND every note that may link the note. A note whose cache entry is
+//      current is asked through Obsidian's own parse of it (#675; Nelson,
+//      2026-12-16: "we should use obsidian's APIs instead of rewriting them
+//      where we can do so without losing functionality"): it is read only when
+//      a parsed link resolves to the note or its properties hold the note's
+//      name (a link inside a longer property string is not a property link).
+//      A note whose cache entry is NOT current is read as text, as every note
+//      was before: a note written moments before (the risk the ruling named)
+//      is found like any other. Every note that is read is parsed by
+//      vault-mcp's own parser, and the links are taken from that text. The
+//      index (`resolvedLinks`) is used only as a cross-check. Before #675
+//      every note's text was read for every move, about 1.8 GB of strings per
+//      move on a 24,000-note vault.
 //   2. RENAME at the file level (`vault.rename`), which does not wait.
 //   3. REWRITE each note inside `vault.process`, at the planned positions when
 //      its text is unchanged, and from its current text otherwise. The moved
@@ -154,6 +160,51 @@ function cacheIsFresh(app: App, f: TFile): boolean {
   return !!entry && entry.mtime === f.stat.mtime && entry.size === f.stat.size;
 }
 
+/** The parts of Obsidian's parsed note (`CachedMetadata`) the find step reads. */
+interface ParsedNote {
+  links?: Array<{ link: string }>;
+  embeds?: Array<{ link: string }>;
+  frontmatterLinks?: Array<{ link: string }>;
+  frontmatter?: unknown;
+}
+
+/**
+ * Whether a note may link `file`, from Obsidian's own parse of it (#675), so the
+ * find step does not read every note in the vault as text for every move.
+ *
+ * - `null`: Obsidian has not parsed the note's current text (its cache entry is
+ *   missing or older than the file). The caller reads the text, as before #675:
+ *   a note written moments ago is the risk the ruling of 2026-09-29 named.
+ * - `true`: a link, embed or property link in the parsed note resolves to `file`
+ *   now, or the note's properties hold the note's name (a link inside a longer
+ *   property string is not a property link, so Obsidian does not list it). The
+ *   caller reads the text and finds the links there, as before.
+ * - `false`: neither. The note is not read.
+ *
+ * What this gives up: a link in a note's BODY that vault-mcp's parser reads and
+ * Obsidian's does not. Such a note is no longer found while its cache entry is
+ * current. The damage check and `obsidian_check_links` still report a link that
+ * no longer resolves once Obsidian has indexed the move.
+ */
+function parsedNoteNames(app: App, src: TFile, file: TFile, names: string[]): boolean | null {
+  if (!cacheIsFresh(app, src)) return null;
+  const parsed = app.metadataCache.getFileCache(src) as ParsedNote | null;
+  if (!parsed) return null;
+  for (const group of [parsed.links, parsed.embeds, parsed.frontmatterLinks]) {
+    for (const l of group ?? []) {
+      if (typeof l?.link !== "string") return null;
+      const hash = l.link.indexOf("#");
+      if (resolves(app, hash < 0 ? l.link : l.link.slice(0, hash), src.path) === file) return true;
+    }
+  }
+  if (parsed.frontmatter !== undefined && parsed.frontmatter !== null) {
+    let properties: string;
+    try { properties = lower(JSON.stringify(parsed.frontmatter) ?? ""); } catch { return null; }
+    if (names.some((n) => properties.includes(n))) return true;
+  }
+  return false;
+}
+
 /**
  * True when any other note's CURRENT TEXT links to `file`: the same scan the
  * move's find step makes (every note whose text names it, parsed), so a link
@@ -163,6 +214,7 @@ export async function hasTextLinkers(app: App, file: TFile, texts: TextCache = n
   const names = needles(file.basename);
   for (const src of app.vault.getMarkdownFiles()) {
     if (src === file) continue;
+    if (parsedNoteNames(app, src, file, names) === false) continue;
     const t = lower(await texts.get(src));
     if (!names.some((n) => t.includes(n))) continue;
     if (parseLinks(await texts.get(src)).some((l) => resolves(app, l.linkpath, src.path) === file)) return true;
@@ -214,6 +266,8 @@ export async function moveWithLinks(app: App, file: TFile, to: string, opts: Mov
     // An un-archived note is living at its new path, so its links are healed as any other.
     movedIsRecord = isRecord(oldPath, ownText) && isRecord(to, ownText);
     for (const src of app.vault.getMarkdownFiles()) {
+      // Obsidian's parse of the note says whether it can link the note; only then, or when that parse is not current, is the text read (#675).
+      if (src !== file && parsedNoteNames(app, src, file, names) === false) continue;
       const text = await texts.get(src);
       const t = lower(text);
       if (!names.some((n) => t.includes(n))) continue;

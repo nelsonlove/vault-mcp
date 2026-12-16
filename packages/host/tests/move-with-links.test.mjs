@@ -215,13 +215,58 @@ describe("moveWithLinks", () => {
     assert.equal(r.ok, true, JSON.stringify(r));
   });
 
-  test("a link the index does not know is found from the note's text and rewritten", async () => {
+  test("#675 boundary: a body link that Obsidian's CURRENT parse of the note does not hold is not found (the note is not read)", async () => {
+    // The one thing #675 gives up. Before it, every note's text was read, so this link was rewritten.
     const { app, text } = fakeApp(
       { "A/Old.md": "x\n", "S/Hidden.md": "a [[Old]]\n" },
       { wrongCache: { "S/Hidden.md": "a note with no links\n" } }
     );
+    await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(text.get("S/Hidden.md"), "a [[Old]]\n");
+  });
+
+  test("#675: the same link is found when the note's cache entry is missing, since the text is read then", async () => {
+    const { app, text } = fakeApp(
+      { "A/Old.md": "x\n", "S/Hidden.md": "a [[Old]]\n" },
+      { wrongCache: { "S/Hidden.md": "a note with no links\n" } }
+    );
+    delete app.metadataCache.fileCache["S/Hidden.md"];
     const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
     assert.equal(text.get("S/Hidden.md"), "a [[New]]\n");
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
+  test("#675: only the notes Obsidian's parse says may link the note are read as text; a stale note and the moved note are read too", async () => {
+    const notes = { "A/Old.md": "x\n", "S/Links.md": "a [[Old]]\n", "S/Embeds.md": "![[Old]]\n", "S/Prop.md": "---\nup: \"[[Old]]\"\n---\nb\n", "S/InString.md": "---\ndescription: \"see [[Old]] rule 8\"\n---\nb\n", "S/Stale.md": "nothing yet\n" };
+    // Notes that say the name in their text and link nothing: read by the old scan, not read now.
+    for (let i = 0; i < 20; i++) notes[`Z/Mention ${i}.md`] = `Old is a word here, and old things are not links ${i}\n`;
+    for (let i = 0; i < 20; i++) notes[`Z/Other ${i}.md`] = `a [[Mention ${i}]] link to another note\n`;
+    const { app, text } = fakeApp(notes, { stale: { "S/Stale.md": "just added [[Old]]\n" } });
+    const read = [];
+    const cachedRead = app.vault.cachedRead;
+    app.vault.cachedRead = async (f) => { read.push(f.path); return cachedRead(f); };
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    for (const p of ["S/Links.md", "S/Embeds.md", "S/Prop.md", "S/InString.md", "S/Stale.md"]) assert.ok(text.get(p).includes("[[New]]"), `${p} was rewritten: ${text.get(p)}`);
+    assert.deepEqual([...new Set(read)].sort(), ["A/Old.md", "S/Embeds.md", "S/InString.md", "S/Links.md", "S/Prop.md", "S/Stale.md"], "40 notes that cannot link the note were never read");
+  });
+
+  test("#675: a link with a subpath, and a link by path, count as links to the note in Obsidian's parse", async () => {
+    const { app, text } = fakeApp({ "A/Old.md": "# H\nx\n", "S/Sub.md": "see [[Old#H|the heading]]\n", "S/Path.md": "see [[A/Old]]\n" });
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(text.get("S/Sub.md"), "see [[New#H|the heading]]\n");
+    assert.ok(!text.get("S/Path.md").includes("Old") && text.get("S/Path.md").includes("New]]"), text.get("S/Path.md"));
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
+  test("#675: a parsed note whose shape cannot be read (a link entry with no link text) is read as text, never skipped", async () => {
+    const { app, text } = fakeApp(
+      { "A/Old.md": "x\n", "S/Odd.md": "a [[Old]]\n" },
+      { wrongCache: { "S/Odd.md": "a note with no links\n" } }
+    );
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Odd.md" ? { links: [{}] } : null);
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(text.get("S/Odd.md"), "a [[New]]\n");
     assert.equal(r.ok, true, JSON.stringify(r));
   });
 
