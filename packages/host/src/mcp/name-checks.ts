@@ -3,11 +3,15 @@
 // bracket rule needs from the live vault, Nelson, 2026-10-02: "Brackets should
 // only be permissible on archived notes that no other note links to."
 //
-// "No other note links to it" is decided exactly, not from Obsidian's index
-// alone (which lags behind recent writes): a resolved link in the index, a link
-// in any note's current text, or an unresolved link that the name would answer.
-// That costs a read of the vault, so it is done only when brackets decide the
-// outcome.
+// "No other note links to it" is decided from more than Obsidian's index
+// (which lags behind recent writes), as a move's find step decides it, with
+// that step's two gaps (#675: a link only vault-mcp's parser reads, in a note
+// whose cache entry is current; and a note changed on disk outside Obsidian,
+// which counts as current until Obsidian's watcher has seen the change): a resolved link in the index, a link
+// in a note (asked through Obsidian's parse where its cache entry is current,
+// read from the note's text otherwise, #675), or an unresolved link that the
+// name would answer. That walks every note, so it is done only when brackets
+// decide the outcome.
 
 import { TFile, TFolder, type App } from "obsidian";
 import { assertSyncSafeName, assertSyncSafeMove, hasInboundLinks, type ArchiveMatcher, type BracketContext } from "@vault-mcp/core";

@@ -134,7 +134,7 @@ export function registerVaultWriteTools(server: McpServer, app: App, ctx: VaultW
       if (invalid) return fail(new Error(`invalid batch, no moves performed — ${invalid}`));
       const moved: Array<{ from: string; to: string; link_check: LinkCheck }> = [];
       const errors: Array<{ from: string; to: string; error: string }> = [];
-      // One read of the vault's text for the whole batch (see TextCache).
+      // The notes read so far are shared by the whole batch (see TextCache): a note several moves must read is read once.
       const texts = new TextCache(app);
       const isRecord = recordTest(ctx.recordIdentification);
       for (const { from, to } of moves) {
