@@ -21,7 +21,10 @@
  *      every link that did not reach the target is byte-identical and in the
  *      same order; every link that reached the target now reaches the new path
  *      (the same count as before); nothing still names the old path unresolved;
- *      and the tool's own damage check reports ok.
+ *      and the tool's own damage check reports ok. One exception, counted and
+ *      capped: a note with a current index entry in which Obsidian's parse
+ *      holds no link to the target is not read (#675), so a link only the text
+ *      holds there keeps the old name.
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -309,6 +312,12 @@ describe("moving real notes on a copy, under a write stream: no damage", { skip:
         const p = p0 === target ? to : p0;
         const newText = text.get(p);
         const oldText = p0 === mid ? midLine + snapText : snapText; // the mid-move write is expected
+        // The boundary of #675, accepted by the operator on 2026-12-17: a note whose index entry is current and in
+        // which Obsidian's parse holds NO link to the moved note is not read, so a link only this test's counter (and
+        // the package's parser) sees there, such as a wikilink whose alias bar splits a table cell, keeps the old
+        // name. Such a note must be untouched, and the links left are counted and capped in the summary.
+        const beyond = p0 !== target && p0 !== mid && !sources.includes(p0) && !beforeReach.has(p0) && (pre.get(p0) ?? 0) > 0 && newText === oldText;
+        if (beyond) { summary.beyond = (summary.beyond ?? 0) + pre.get(p0); continue; }
         assert.equal(skeleton(newText), skeleton(oldText), `${p}: text outside links changed`);
         const oldLinks = linksOf(oldText), newLinks = linksOf(newText);
         assert.equal(newLinks.length, oldLinks.length, `${p}: number of links changed`);
@@ -356,6 +365,8 @@ describe("moving real notes on a copy, under a write stream: no damage", { skip:
 
   test("summary", () => {
     const ms = summary.ms.sort((a, b) => a - b);
-    console.log(`[damage] ${summary.moves} moves, ${summary.links} links rewritten, ${summary.streamNotes} stale notes in the stream, ${summary.recordsLeft ?? 0} records left as written; move time median ${ms[Math.floor(ms.length / 2)] ?? 0} ms, max ${ms.at(-1) ?? 0} ms`);
+    console.log(`[damage] ${summary.moves} moves, ${summary.links} links rewritten, ${summary.beyond ?? 0} links left that only the text holds (the #675 boundary), ${summary.streamNotes} stale notes in the stream, ${summary.recordsLeft ?? 0} records left as written; move time median ${ms[Math.floor(ms.length / 2)] ?? 0} ms, max ${ms.at(-1) ?? 0} ms`);
+    // The boundary must stay rare: the same share the parser comparison below allows for links only the parser has.
+    assert.ok((summary.beyond ?? 0) <= summary.links * 0.002, `${summary.beyond} links left at the #675 boundary, of ${summary.links} rewritten`);
   });
 });
