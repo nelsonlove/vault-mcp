@@ -870,7 +870,7 @@ export function buildMcpServer(app: App, ctx: ServerCtx, opts: BuildOpts = {}): 
         if (cache) return cache.frontmatter ?? undefined;
         // #679: no cache entry for a file that exists — read it, or a stamped
         // write would mint a new uid over the one on disk.
-        const text = f.extension === "md" ? readFromAdapter(app, path) : undefined;
+        const text = f.extension.toLowerCase() === "md" ? readFromAdapter(app, path) : undefined;
         return text === undefined ? undefined : frontmatterOf(text, parseYaml) ?? undefined;
       },
       revOf: (path) => probe.rev(path),

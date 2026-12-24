@@ -30,8 +30,8 @@
 // desktop app, or for good on a host whose cache does not index new files —
 // and treating that as "not a record" let a record created after the host
 // started be overwritten with no refusal. The probe then reads the file
-// itself (records.ts's `recordEvidenceFromText`, the one text reader the moves use too), so the answer no longer depends on the
-// cache having caught up. That refuses nothing new: a note that is not a
+// itself (records.ts's `recordEvidenceFromText`, the one text reader the moves use too). Only a MISSING entry falls back: a stale
+// entry is still trusted, a known limit. That refuses nothing new: a note that is not a
 // record still writes.
 //
 // Obsidian-free by construction, like every other kernel module: the decision

@@ -34,7 +34,7 @@ import { assertCreateName, assertMoveName } from "./name-checks.js";
 import { moveWithLinks, type LinkCheck } from "./move-with-links.js";
 import { recordTest, type RecordRules } from "./records.js";
 import { indexedLinkers, linkIndexReady, LinkIndexLoadingError } from "./link-index.js";
-import { TFile, TFolder, getAllTags, type App } from "obsidian";
+import { TFile, TFolder, getAllTags, parseYaml, type App } from "obsidian";
 import {
   CHARACTER_LIMIT,
   assertNotTruncatedRead,
@@ -53,7 +53,7 @@ import {
   applyFileEdit,
   planReplaceText,
 } from "@vault-mcp/core";
-import { sectionIn, assertNotH1Replace, lineEndingOf } from "@vault-mcp/core";
+import { sectionIn, assertNotH1Replace, lineEndingOf, frontmatterOf } from "@vault-mcp/core";
 import { noteStructure, writeIfUnchanged, type MetadataSource, type WriteTarget } from "./note-structure.js";
 import { AcceptForbiddenError, acceptTransitionReason } from "./write-notes-compose.js";
 import type {
@@ -475,8 +475,18 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
     if (!(file instanceof TFile)) throw new Error(`not found: ${relPath}`);
 
     if (op === "get") {
-      // #679: an empty cache must not read as "no such key" for a note that has it.
-      const fm = await this.cachedOrDiskFrontmatter(file, relPath);
+      // #679: an empty cache must not read as "no such key" for a note that has
+      // it. A READ parses leniently and never throws: the write guard's strict
+      // parser (diskFrontmatter) is for set and delete only.
+      const cache = this.app.metadataCache.getFileCache(file);
+      let fm: Record<string, unknown> | null | undefined = cache?.frontmatter;
+      if (!cache) {
+        try {
+          fm = frontmatterOf(await this.app.vault.read(file), parseYaml);
+        } catch {
+          fm = null;
+        }
+      }
       return { value: fm ? (fm[key] as FrontmatterEditValue | undefined) : undefined };
     }
 

@@ -108,7 +108,7 @@ export function obsidianProbe(
         // tell" — the cache has simply not read it (just created, or a host
         // whose cache does not index new files). Read the file itself; only a
         // file that cannot be read stays on the fail-open path.
-        if (!path.toLowerCase().endsWith(".md")) return undefined;
+        if (f.extension.toLowerCase() !== "md") return undefined;
         const text = readText(path);
         if (text === undefined) return undefined;
         return identifiesRecord(id, recordEvidenceFromText(text));

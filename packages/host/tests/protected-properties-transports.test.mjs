@@ -461,6 +461,17 @@ describe("#679 obsidian_manage_frontmatter get with an empty metadata cache", ()
     registerFsTools({ registerTool: (name, def, handler) => tools.set(name, { def, handler }) }, new ObsidianBackend(app), { decodeHtml: false });
     const res = await tools.get("obsidian_manage_frontmatter").handler({ path: "n.md", key: "title", op: "get" }, {});
     assert.notEqual(res.isError, true, res.content?.[0]?.text);
-    assert.match(res.content[0].text, /"T"|T/);
+    assert.equal(res.structuredContent?.value ?? JSON.parse(res.content[0].text).value, "T");
+    const none = await tools.get("obsidian_manage_frontmatter").handler({ path: "n.md", key: "absent", op: "get" }, {});
+    assert.equal(none.structuredContent?.value ?? JSON.parse(none.content[0].text).value, undefined);
+  });
+
+  test("get on an empty cache never refuses: YAML the strict write parser cannot classify still reads", async () => {
+    const { app } = fakeApp({ files: { "y.md": "---\nauto-accept: appends\ntitle: T\nx: &a 1\n---\nbody\n" } });
+    app.metadataCache.getFileCache = () => null;
+    const tools = new Map();
+    registerFsTools({ registerTool: (name, def, handler) => tools.set(name, { def, handler }) }, new ObsidianBackend(app), { decodeHtml: false });
+    const res = await tools.get("obsidian_manage_frontmatter").handler({ path: "y.md", key: "title", op: "get" }, {});
+    assert.notEqual(res.isError, true, res.content?.[0]?.text);
   });
 });
