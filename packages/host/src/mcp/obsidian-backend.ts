@@ -699,8 +699,15 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
       // transition check writeNote uses: introduce/change-to-accepted is
       // rejected, a genuine preserve of an existing accepted still passes.
       const before = await this.app.vault.read(existing);
-      await this.guardWrittenContent(relPath, before + content);
-      await this.app.vault.append(existing, content);
+      // #682: the host's vault.append joins the texts with nothing between
+      // them, so a note that ends on its closing `---` fence with no line
+      // break lost the fence (`---\nrecord: true\n---x`): its frontmatter,
+      // and a `record: true` with it, was gone through the one tool the record
+      // guard lets through. Start the appended text on a new line when the
+      // note does not already end with one. An empty note stays as before.
+      const sep = before.length > 0 && !/[\r\n]$/.test(before) ? "\n" : "";
+      await this.guardWrittenContent(relPath, before + sep + content);
+      await this.app.vault.append(existing, sep + content);
       return { path: relPath, created: false };
     }
     // Creating the note: the appended content IS the whole note, so its own

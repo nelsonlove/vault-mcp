@@ -274,3 +274,34 @@ describe("obsidian_move_note — moving an accepted note is ALLOWED (content pre
     assert.match(store.get("To/Q.md"), /acceptance-status: accepted/);
   });
 });
+
+// #682: the host's vault.append joins the texts with nothing between them. A
+// note that ended on its closing fence with no line break lost the fence, and
+// with it its frontmatter (a record: true included), through append, the one
+// tool the record guard lets through.
+describe("#682 obsidian_append_note starts the appended text on a new line", () => {
+  test("a note ending on its closing fence with no line break keeps its frontmatter", async () => {
+    const { call, store } = harness({ files: { "R.md": "---\nrecord: true\n---" } });
+    const res = await call("obsidian_append_note", { path: "R.md", content: "x" });
+    assert.notEqual(res.isError, true, res.content?.[0]?.text);
+    assert.equal(store.get("R.md"), "---\nrecord: true\n---\nx");
+  });
+
+  test("a note that already ends with a line break gets no extra blank line", async () => {
+    const { call, store } = harness({ files: { "L.md": "line one\n" } });
+    await call("obsidian_append_note", { path: "L.md", content: "line two\n" });
+    assert.equal(store.get("L.md"), "line one\nline two\n");
+  });
+
+  test("a note ending in a bare carriage return gets no extra line break", async () => {
+    const { call, store } = harness({ files: { "C.md": "a\r" } });
+    await call("obsidian_append_note", { path: "C.md", content: "b" });
+    assert.equal(store.get("C.md"), "a\rb");
+  });
+
+  test("an empty note is appended to as before", async () => {
+    const { call, store } = harness({ files: { "E.md": "" } });
+    await call("obsidian_append_note", { path: "E.md", content: "text" });
+    assert.equal(store.get("E.md"), "text");
+  });
+});
