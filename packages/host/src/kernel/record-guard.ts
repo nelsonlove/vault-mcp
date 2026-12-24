@@ -18,16 +18,27 @@
 // still changing.
 //
 // FAIL OPEN, deliberately — the mirror image of `if_rev`'s fail-closed. The
-// check is protective, not load-bearing: a missing file, an unparsed
-// frontmatter cache, or a throwing probe means "cannot show this is a record",
-// and refusing unrelated operations over an unreadable probe would make a
-// broken cache a vault-wide write outage. (`if_rev` fails closed because the
-// caller EXPLICITLY asked for a precondition; nobody asked this check to
-// block a note it cannot read.)
+// check is protective, not load-bearing: a missing file, an unreadable file,
+// or a throwing probe means "cannot show this is a record", and refusing
+// unrelated operations over an unreadable probe would make a broken probe a
+// vault-wide write outage. (`if_rev` fails closed because the caller
+// EXPLICITLY asked for a precondition; nobody asked this check to block a
+// note it cannot read.)
+//
+// An EMPTY METADATA CACHE is not "cannot read" (#679): the cache can have no
+// entry for a markdown file that exists — for a moment after a create in a
+// desktop app, or for good on a host whose cache does not index new files —
+// and treating that as "not a record" let a record created after the host
+// started be overwritten with no refusal. The probe then reads the file
+// itself (`recordEvidenceFromText`), so the answer no longer depends on the
+// cache having caught up. That refuses nothing new: a note that is not a
+// record still writes.
 //
 // Obsidian-free by construction, like every other kernel module: the decision
 // runs over an injected `isRecord` lookup; the only adapter that touches
 // `obsidian` is the probe in obsidian-probe.ts.
+
+import { frontmatterOf, stripLeadingFrontmatter } from "@vault-mcp/core";
 
 /**
  * Typed refusal: a mutating operation named a record note and is not the
@@ -230,6 +241,28 @@ export function identifiesRecord(id: RecordIdentification, note: RecordEvidence)
   const fm = note.frontmatter;
   if (!fm || !Object.prototype.hasOwnProperty.call(fm, id.property)) return undefined;
   return isRecordFlag(fm[id.property], id.value);
+}
+
+/**
+ * The record evidence of a note read from its TEXT, for the probe's fallback
+ * when the metadata cache has no entry for a file that exists (#679). The
+ * frontmatter is parsed with the injected parser (Obsidian's `parseYaml`), the
+ * same one the cache uses. Tags are the frontmatter `tags` / `tag` values plus
+ * every inline `#tag` in the body. The inline scan is deliberately simple and
+ * may also see a `#word` inside code: that can only over-match the configured
+ * record tag, and an over-match refuses a write — the safe direction.
+ */
+export function recordEvidenceFromText(text: string, parseYaml: (yaml: string) => unknown): RecordEvidence {
+  const frontmatter = frontmatterOf(text, parseYaml);
+  const tags: string[] = [];
+  for (const key of ["tags", "tag"]) {
+    const v = frontmatter?.[key];
+    const list = Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,\s]+/) : [];
+    for (const t of list) if (typeof t === "string" && t.trim()) tags.push(t.trim());
+  }
+  const body = stripLeadingFrontmatter(text);
+  for (const m of body.matchAll(/(?:^|\s)#([^\s#.,;:!?"'()[\]{}<>`]+)/g)) tags.push(m[1]);
+  return { frontmatter, tags };
 }
 
 // ── the FOLDER indicator (#482) ─────────────────────────────────────────────

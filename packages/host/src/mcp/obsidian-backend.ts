@@ -457,7 +457,9 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
   // ── index management ────────────────────────────────────────────────────────
 
   async forceReindex(): Promise<void> {
-    // No-op: Obsidian's metadata cache is always live; there is no index to rebuild.
+    // No-op: the plugin keeps no index of its own, and this does not ask the
+    // host to re-read any file. On a host whose metadata cache is stale (#679)
+    // it changes nothing.
   }
 
   // ── frontmatter ─────────────────────────────────────────────────────────────
@@ -479,7 +481,11 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
 
     if (op === "set") {
       if (value === undefined) throw new Error("`value` is required for op='set'");
-      const beforeFm = this.app.metadataCache.getFileCache(file)?.frontmatter ?? null;
+      // #679: the cache can be empty for a note that exists (just created, or a
+      // host whose cache does not index it); read the note itself then, so the
+      // guard judges the real before-state rather than "no frontmatter".
+      const beforeFm =
+        this.app.metadataCache.getFileCache(file)?.frontmatter ?? (await this.diskFrontmatter(relPath));
       // Accept-forbidden guard over the RESULTING frontmatter (before with this
       // one field set): setting acceptance-status=accepted or an accepted-* field
       // is rejected unless the note already held that exact value.
@@ -500,7 +506,10 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
     // accepted family is untouched: the floor's rule only inspects the RESULT's
     // keys, so deleting an accepted-* field stays allowed exactly as before.
     {
-      const beforeFm = this.app.metadataCache.getFileCache(file)?.frontmatter ?? null;
+      // #679: with an empty cache this check used to be skipped, so a delete of
+      // a protected property went through unchecked; read the note itself.
+      const beforeFm =
+        this.app.metadataCache.getFileCache(file)?.frontmatter ?? (await this.diskFrontmatter(relPath));
       if (beforeFm && Object.prototype.hasOwnProperty.call(beforeFm, key)) {
         const afterFm: Record<string, unknown> = { ...beforeFm };
         delete afterFm[key];

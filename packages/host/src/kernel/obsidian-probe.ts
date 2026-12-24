@@ -2,9 +2,11 @@
 // so the kernel itself imports nothing from `obsidian` and stays unit-testable
 // headlessly (the same reason ObsidianBackend is separate from registerFsTools).
 
-import { TFile, getAllTags, type App } from "obsidian";
+import * as fs from "node:fs";
+import * as nodePath from "node:path";
+import { TFile, getAllTags, parseYaml, type App } from "obsidian";
 import type { TargetProbe } from "./index.js";
-import { DEFAULT_RECORD_IDENTIFICATION, identifiesRecord, type RecordIdentification } from "./record-guard.js";
+import { DEFAULT_RECORD_IDENTIFICATION, identifiesRecord, recordEvidenceFromText, type RecordIdentification } from "./record-guard.js";
 import type { ServerIdentity } from "./install-id.js";
 import type { UidSource } from "./uid-index.js";
 
@@ -56,7 +58,14 @@ export function obsidianProbe(
    * plugin's. Absent ⇒ the shipped default `record: true`, which is what every
    * test and bare embed gets.
    */
-  recordIdentification?: () => RecordIdentification
+  recordIdentification?: () => RecordIdentification,
+  /**
+   * Synchronous read of a note's text, for the record check's fallback when the
+   * metadata cache has no entry for a file that exists (#679). Absent ⇒ a read
+   * from disk through the vault adapter's full path (desktop and Node hosts).
+   * Returns undefined when the file cannot be read.
+   */
+  readText: (path: string) => string | undefined = (p) => readFromAdapter(app, p)
 ): TargetProbe {
   const fileAt = (path: string): TFile | null => {
     const f = app.vault.getAbstractFileByPath(path);
@@ -75,10 +84,10 @@ export function obsidianProbe(
     rev(path) {
       return fileAt(path)?.stat.mtime;
     },
-    // Cache lookup only, same contract as uid(): `undefined` when the file is
-    // missing or the cache hasn't parsed its frontmatter — the kernel's record
-    // check (#264) fails OPEN on that, so a cold cache can never refuse an
-    // unrelated operation. What counts as "true" is record-guard.ts's decision,
+    // Cache lookup first; when the cache has no entry for an existing markdown
+    // file, a read of the file itself (#679). `undefined` when the file is
+    // missing or cannot be read — the kernel's record check (#264) fails OPEN
+    // on that, so an unreadable file can never refuse an unrelated operation. What counts as "true" is record-guard.ts's decision,
     // not this adapter's.
     record(path) {
       // The enforcement toggle lands HERE rather than in the kernel: reporting
@@ -89,16 +98,46 @@ export function obsidianProbe(
       if (recordImmutability && !recordImmutability()) return undefined;
       const f = fileAt(path);
       if (!f) return undefined;
+      const id = recordIdentification?.() ?? DEFAULT_RECORD_IDENTIFICATION;
       const cache = app.metadataCache.getFileCache(f);
-      if (!cache) return undefined;
+      if (!cache) {
+        // #679: an empty cache for a markdown file that EXISTS is not "cannot
+        // tell" — the cache has simply not read it (just created, or a host
+        // whose cache does not index new files). Read the file itself; only a
+        // file that cannot be read stays on the fail-open path.
+        if (!path.toLowerCase().endsWith(".md")) return undefined;
+        const text = readText(path);
+        if (text === undefined) return undefined;
+        return identifiesRecord(id, recordEvidenceFromText(text, parseYaml));
+      }
       // How a note declares itself a record is the OPERATOR'S convention, read
       // live per call (#397): a frontmatter property with a value, or a tag —
       // the same choice TaskNotes offers for its task identifier. This adapter
       // only GATHERS the evidence; `identifiesRecord` (record-guard.ts) decides,
       // so the decision is unit-tested without a cache. getAllTags folds
       // frontmatter `tags` and inline `#tags` together, with the leading `#`.
-      const id = recordIdentification?.() ?? DEFAULT_RECORD_IDENTIFICATION;
       return identifiesRecord(id, { frontmatter: cache.frontmatter, tags: getAllTags(cache) ?? [] });
     },
   };
+}
+
+/**
+ * The default text reader for the record fallback (#679): the vault adapter's
+ * full path for the note, read synchronously. The record check runs inside the
+ * kernel's synchronous dequeue step, so the async vault read cannot be used
+ * here. Undefined when the adapter has no file-system path or the read fails.
+ */
+function readFromAdapter(app: App, path: string): string | undefined {
+  try {
+    const adapter = app.vault.adapter as unknown as {
+      getFullPath?: (p: string) => string;
+      getBasePath?: () => string;
+    };
+    const full =
+      adapter?.getFullPath?.(path) ?? (adapter?.getBasePath ? nodePath.join(adapter.getBasePath(), path) : undefined);
+    if (!full) return undefined;
+    return fs.readFileSync(full, "utf8");
+  } catch {
+    return undefined;
+  }
 }
