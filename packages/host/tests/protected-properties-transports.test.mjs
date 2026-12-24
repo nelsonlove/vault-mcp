@@ -452,3 +452,15 @@ describe("#679 obsidian_manage_frontmatter with an empty metadata cache", () => 
     assert.notEqual(ok.isError, true, ok.content?.[0]?.text);
   });
 });
+
+describe("#679 obsidian_manage_frontmatter get with an empty metadata cache", () => {
+  test("get reads the note itself and finds a key the cache does not know", async () => {
+    const { app } = fakeApp({ files: { "n.md": POLICY_NOTE } });
+    app.metadataCache.getFileCache = () => null;
+    const tools = new Map();
+    registerFsTools({ registerTool: (name, def, handler) => tools.set(name, { def, handler }) }, new ObsidianBackend(app), { decodeHtml: false });
+    const res = await tools.get("obsidian_manage_frontmatter").handler({ path: "n.md", key: "title", op: "get" }, {});
+    assert.notEqual(res.isError, true, res.content?.[0]?.text);
+    assert.match(res.content[0].text, /"T"|T/);
+  });
+});

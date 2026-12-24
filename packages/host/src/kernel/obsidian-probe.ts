@@ -4,9 +4,12 @@
 
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
-import { TFile, getAllTags, parseYaml, type App } from "obsidian";
+import { TFile, getAllTags, type App } from "obsidian";
 import type { TargetProbe } from "./index.js";
-import { DEFAULT_RECORD_IDENTIFICATION, identifiesRecord, recordEvidenceFromText, type RecordIdentification } from "./record-guard.js";
+import { DEFAULT_RECORD_IDENTIFICATION, identifiesRecord, type RecordIdentification } from "./record-guard.js";
+// The one text reader for record evidence, shared with the moves (records.ts),
+// so a note is a record to both guards or to neither (#679).
+import { recordEvidenceFromText } from "../mcp/records.js";
 import type { ServerIdentity } from "./install-id.js";
 import type { UidSource } from "./uid-index.js";
 
@@ -108,7 +111,7 @@ export function obsidianProbe(
         if (!path.toLowerCase().endsWith(".md")) return undefined;
         const text = readText(path);
         if (text === undefined) return undefined;
-        return identifiesRecord(id, recordEvidenceFromText(text, parseYaml));
+        return identifiesRecord(id, recordEvidenceFromText(text));
       }
       // How a note declares itself a record is the OPERATOR'S convention, read
       // live per call (#397): a frontmatter property with a value, or a tag —
@@ -127,7 +130,7 @@ export function obsidianProbe(
  * kernel's synchronous dequeue step, so the async vault read cannot be used
  * here. Undefined when the adapter has no file-system path or the read fails.
  */
-function readFromAdapter(app: App, path: string): string | undefined {
+export function readFromAdapter(app: App, path: string): string | undefined {
   try {
     const adapter = app.vault.adapter as unknown as {
       getFullPath?: (p: string) => string;

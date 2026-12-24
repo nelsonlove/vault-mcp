@@ -177,3 +177,11 @@ test("#679 the default reader reads through the adapter's full path", async () =
     fsm.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#679 empty cache — tags as Obsidian reads them: a `Tags:` key and `**#record**` count", () => {
+  const tagId = () => ({ enabled: true, method: "tag", property: "record", value: "true", tag: "record" });
+  const upper = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\nTags: [record]\n---\nbody\n");
+  assert.equal(upper.record(NEW), true);
+  const bold = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\ntitle: x\n---\nsee **#record** here\n");
+  assert.equal(bold.record(NEW), true);
+});

@@ -35,7 +35,7 @@ import { reportCompletedWrite } from "./seam.js";
 import { sealUnguardedRegistration } from "./seal-registration.js";
 import { visiblePaths } from "../guard.js";
 import type { JournalActor } from "../kernel/index.js";
-import { obsidianProbe } from "../kernel/obsidian-probe.js";
+import { obsidianProbe, readFromAdapter } from "../kernel/obsidian-probe.js";
 import { normalizeRecordIdentification, normalizeRecordFolders, archivePatternRegExp } from "../kernel/record-guard.js";
 import { configureArchiveFolders } from "./name-checks.js";
 import { ObsidianBackend } from "./obsidian-backend.js";
@@ -53,7 +53,7 @@ import type { SessionV1 } from "@vault-mcp/core";
 // S3, condition 9: promoted into `@vault-mcp/core` — the seam never needed
 // them, and now both the host and the governance provider depend on the
 // published contract rather than the host reaching into the provider subtree.
-import { canonicalize, digestUtf8 } from "@vault-mcp/core";
+import { canonicalize, digestUtf8, frontmatterOf } from "@vault-mcp/core";
 import { isExcludedTerritory, resolveTerritories } from "@vault-mcp/core";
 import { captureAllowed } from "../territory-policy.js";
 import { createObservationStore } from "../kernel/observations/store.js";
@@ -865,7 +865,13 @@ export function buildMcpServer(app: App, ctx: ServerCtx, opts: BuildOpts = {}): 
       resolveTarget: (path) => resolveGuardedPath(path, guardedOpts),
       readExistingFrontmatter: (path) => {
         const f = app.vault.getAbstractFileByPath(path);
-        return f instanceof TFile ? app.metadataCache.getFileCache(f)?.frontmatter ?? undefined : undefined;
+        if (!(f instanceof TFile)) return undefined;
+        const cache = app.metadataCache.getFileCache(f);
+        if (cache) return cache.frontmatter ?? undefined;
+        // #679: no cache entry for a file that exists — read it, or a stamped
+        // write would mint a new uid over the one on disk.
+        const text = f.extension === "md" ? readFromAdapter(app, path) : undefined;
+        return text === undefined ? undefined : frontmatterOf(text, parseYaml) ?? undefined;
       },
       revOf: (path) => probe.rev(path),
       stringifyYaml,

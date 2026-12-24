@@ -475,8 +475,9 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
     if (!(file instanceof TFile)) throw new Error(`not found: ${relPath}`);
 
     if (op === "get") {
-      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-      return { value: fm ? fm[key] : undefined };
+      // #679: an empty cache must not read as "no such key" for a note that has it.
+      const fm = await this.cachedOrDiskFrontmatter(file, relPath);
+      return { value: fm ? (fm[key] as FrontmatterEditValue | undefined) : undefined };
     }
 
     if (op === "set") {
@@ -484,8 +485,7 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
       // #679: the cache can be empty for a note that exists (just created, or a
       // host whose cache does not index it); read the note itself then, so the
       // guard judges the real before-state rather than "no frontmatter".
-      const beforeFm =
-        this.app.metadataCache.getFileCache(file)?.frontmatter ?? (await this.diskFrontmatter(relPath));
+      const beforeFm = await this.cachedOrDiskFrontmatter(file, relPath);
       // Accept-forbidden guard over the RESULTING frontmatter (before with this
       // one field set): setting acceptance-status=accepted or an accepted-* field
       // is rejected unless the note already held that exact value.
@@ -508,8 +508,7 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
     {
       // #679: with an empty cache this check used to be skipped, so a delete of
       // a protected property went through unchecked; read the note itself.
-      const beforeFm =
-        this.app.metadataCache.getFileCache(file)?.frontmatter ?? (await this.diskFrontmatter(relPath));
+      const beforeFm = await this.cachedOrDiskFrontmatter(file, relPath);
       if (beforeFm && Object.prototype.hasOwnProperty.call(beforeFm, key)) {
         const afterFm: Record<string, unknown> = { ...beforeFm };
         delete afterFm[key];
@@ -524,6 +523,18 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
       delete fm[key];
     });
     return { previous, existed };
+  }
+
+  /**
+   * The note's frontmatter from the metadata cache; only when the cache has NO
+   * entry for the file (#679: just created, or a host whose cache does not
+   * index new files), the note's own text. A cache entry without frontmatter
+   * is trusted as "none", as before.
+   */
+  private async cachedOrDiskFrontmatter(file: TFile, relPath: string): Promise<Record<string, unknown> | null> {
+    const cache = this.app.metadataCache.getFileCache(file);
+    if (cache) return (cache.frontmatter as Record<string, unknown> | undefined) ?? null;
+    return this.diskFrontmatter(relPath);
   }
 
   // ── patching ─────────────────────────────────────────────────────────────────
