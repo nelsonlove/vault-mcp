@@ -18,12 +18,21 @@
 // still changing.
 //
 // FAIL OPEN, deliberately — the mirror image of `if_rev`'s fail-closed. The
-// check is protective, not load-bearing: a missing file, an unparsed
-// frontmatter cache, or a throwing probe means "cannot show this is a record",
-// and refusing unrelated operations over an unreadable probe would make a
-// broken cache a vault-wide write outage. (`if_rev` fails closed because the
-// caller EXPLICITLY asked for a precondition; nobody asked this check to
-// block a note it cannot read.)
+// check is protective, not load-bearing: a missing file, an unreadable file,
+// or a throwing probe means "cannot show this is a record", and refusing
+// unrelated operations over an unreadable probe would make a broken probe a
+// vault-wide write outage. (`if_rev` fails closed because the caller
+// EXPLICITLY asked for a precondition; nobody asked this check to block a
+// note it cannot read.)
+//
+// An EMPTY METADATA CACHE is not "cannot read" (#679): the cache can have no
+// entry for a markdown file that exists — for a moment after a create in a
+// desktop app, or for good on a host whose cache does not index new files —
+// and treating that as "not a record" let a record created after the host
+// started be overwritten with no refusal. The probe then reads the file
+// itself (records.ts's `recordEvidenceFromText`, the one text reader the moves use too). Only a MISSING entry falls back: a stale
+// entry is still trusted, a known limit. That refuses nothing new: a note that is not a
+// record still writes.
 //
 // Obsidian-free by construction, like every other kernel module: the decision
 // runs over an injected `isRecord` lookup; the only adapter that touches

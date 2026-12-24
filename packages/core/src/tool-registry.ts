@@ -385,7 +385,7 @@ export const FS_TOOLS: ToolDef[] = [
     name: "obsidian_append_note",
     title: "Append to a note",
     description:
-      "Append markdown to a note (creating it if absent). A newline is inserted before appended content for existing notes. Good for daily logs and running lists.",
+      "Append markdown to a note (creating it if absent). For an existing note, the appended text always starts on a new line. Good for daily logs and running lists.",
     inputSchema: {
       path: z.string().min(1).describe("Vault-relative path ending in .md."),
       content: z.string().min(1).describe("Markdown to append."),

@@ -435,3 +435,43 @@ describe("cliAcceptRefusal — the live `verified` key (#406)", () => {
     assert.match(cliAcceptRefusal("create", { content: broken }, parseYaml) ?? "", /verification field/);
   });
 });
+
+// #679: the metadata cache can have no entry for a note that exists (just
+// created, or a host whose cache does not index new files). The delete guard
+// used to skip its check then; it now reads the note itself.
+describe("#679 obsidian_manage_frontmatter with an empty metadata cache", () => {
+  test("delete of a protected property is still refused; an unrelated key still deletes", async () => {
+    const { app, store } = fakeApp({ files: { "n.md": POLICY_NOTE } });
+    app.metadataCache.getFileCache = () => null;
+    const tools = new Map();
+    registerFsTools({ registerTool: (name, def, handler) => tools.set(name, { def, handler }) }, new ObsidianBackend(app), { decodeHtml: false });
+    const call = (name, args) => tools.get(name).handler(args, {});
+    assertRefused(await call("obsidian_manage_frontmatter", { path: "n.md", key: "auto-accept", op: "delete" }));
+    assert.match(store.get("n.md"), /auto-accept: appends/);
+    const ok = await call("obsidian_manage_frontmatter", { path: "n.md", key: "title", op: "delete" });
+    assert.notEqual(ok.isError, true, ok.content?.[0]?.text);
+  });
+});
+
+describe("#679 obsidian_manage_frontmatter get with an empty metadata cache", () => {
+  test("get reads the note itself and finds a key the cache does not know", async () => {
+    const { app } = fakeApp({ files: { "n.md": POLICY_NOTE } });
+    app.metadataCache.getFileCache = () => null;
+    const tools = new Map();
+    registerFsTools({ registerTool: (name, def, handler) => tools.set(name, { def, handler }) }, new ObsidianBackend(app), { decodeHtml: false });
+    const res = await tools.get("obsidian_manage_frontmatter").handler({ path: "n.md", key: "title", op: "get" }, {});
+    assert.notEqual(res.isError, true, res.content?.[0]?.text);
+    assert.equal(res.structuredContent?.value ?? JSON.parse(res.content[0].text).value, "T");
+    const none = await tools.get("obsidian_manage_frontmatter").handler({ path: "n.md", key: "absent", op: "get" }, {});
+    assert.equal(none.structuredContent?.value ?? JSON.parse(none.content[0].text).value, undefined);
+  });
+
+  test("get on an empty cache never refuses: YAML the strict write parser cannot classify still reads", async () => {
+    const { app } = fakeApp({ files: { "y.md": "---\nauto-accept: appends\ntitle: T\nx: &a 1\n---\nbody\n" } });
+    app.metadataCache.getFileCache = () => null;
+    const tools = new Map();
+    registerFsTools({ registerTool: (name, def, handler) => tools.set(name, { def, handler }) }, new ObsidianBackend(app), { decodeHtml: false });
+    const res = await tools.get("obsidian_manage_frontmatter").handler({ path: "y.md", key: "title", op: "get" }, {});
+    assert.notEqual(res.isError, true, res.content?.[0]?.text);
+  });
+});

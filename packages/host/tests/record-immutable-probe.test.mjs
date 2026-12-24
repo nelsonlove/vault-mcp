@@ -98,3 +98,90 @@ test("the toggle gates ONLY record(); rev() is untouched", () => {
   assert.equal(probe.record(RECORD), undefined);
   assert.equal(typeof probe.rev(RECORD), "number", "the journal's revision probe must not be gated");
 });
+
+// ── #679: an empty cache for a file that exists ─────────────────────────────
+// The cache can have no entry for a markdown file that is on disk (just
+// created, or a host whose cache does not index new files). The probe then
+// reads the file's text itself; only an unreadable file stays fail-open.
+
+/** A fake app whose one note has NO cache entry; its text comes from `text`. */
+function appWithoutCache(path) {
+  const file = new TFile(path);
+  return {
+    vault: {
+      getName: () => "test-vault",
+      getAbstractFileByPath: (p) => (p === path ? file : null),
+      getMarkdownFiles: () => [file],
+    },
+    metadataCache: { getFileCache: () => null },
+  };
+}
+
+const NEW = "Notes/made after start.md";
+
+test("#679 empty cache — a record note on disk still reports as a record", () => {
+  const probe = obsidianProbe(appWithoutCache(NEW), () => true, undefined, () => "---\nrecord: true\n---\nbody\n");
+  assert.equal(probe.record(NEW), true);
+});
+
+test("#679 empty cache — a note that is not a record is not refused", () => {
+  const probe = obsidianProbe(appWithoutCache(NEW), () => true, undefined, () => "---\ntitle: x\n---\nbody\n");
+  assert.notEqual(probe.record(NEW), true);
+  const bare = obsidianProbe(appWithoutCache(NEW), () => true, undefined, () => "no frontmatter at all\n");
+  assert.notEqual(bare.record(NEW), true);
+});
+
+test("#679 empty cache — an unreadable file stays on the fail-open path", () => {
+  const probe = obsidianProbe(appWithoutCache(NEW), () => true, undefined, () => undefined);
+  assert.equal(probe.record(NEW), undefined);
+});
+
+test("#679 empty cache — enforcement OFF still reports unknown, the file is not read", () => {
+  let reads = 0;
+  const probe = obsidianProbe(appWithoutCache(NEW), () => false, undefined, () => { reads++; return "---\nrecord: true\n---\n"; });
+  assert.equal(probe.record(NEW), undefined);
+  assert.equal(reads, 0);
+});
+
+test("#679 empty cache — the tag method sees frontmatter and inline tags", () => {
+  const tagId = () => ({ enabled: true, method: "tag", property: "record", value: "true", tag: "record" });
+  const fmTag = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\ntags: [record, other]\n---\nbody\n");
+  assert.equal(fmTag.record(NEW), true);
+  const inline = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\ntitle: x\n---\nsome text #record here\n");
+  assert.equal(inline.record(NEW), true);
+  const none = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\ntags: [other]\n---\n#recording is not it\n");
+  assert.equal(none.record(NEW), false);
+});
+
+test("#679 empty cache — a non-markdown file is not read", () => {
+  let reads = 0;
+  const probe = obsidianProbe(appWithoutCache("Views/x.base"), () => true, undefined, () => { reads++; return "record: true\n"; });
+  assert.equal(probe.record("Views/x.base"), undefined);
+  assert.equal(reads, 0);
+});
+
+test("#679 the default reader reads through the adapter's full path", async () => {
+  const os = await import("node:os");
+  const fsm = await import("node:fs");
+  const pathm = await import("node:path");
+  const dir = fsm.mkdtempSync(pathm.join(os.tmpdir(), "vmcp-679-"));
+  try {
+    fsm.mkdirSync(pathm.join(dir, "Notes"));
+    fsm.writeFileSync(pathm.join(dir, NEW), "---\nrecord: true\n---\nbody\n");
+    const app = appWithoutCache(NEW);
+    app.vault.adapter = { getFullPath: (p) => pathm.join(dir, p) };
+    assert.equal(obsidianProbe(app, () => true).record(NEW), true);
+    const noAdapter = appWithoutCache(NEW);
+    assert.equal(obsidianProbe(noAdapter, () => true).record(NEW), undefined, "no adapter path: unreadable, fail open");
+  } finally {
+    fsm.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#679 empty cache — tags as Obsidian reads them: a `Tags:` key and `**#record**` count", () => {
+  const tagId = () => ({ enabled: true, method: "tag", property: "record", value: "true", tag: "record" });
+  const upper = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\nTags: [record]\n---\nbody\n");
+  assert.equal(upper.record(NEW), true);
+  const bold = obsidianProbe(appWithoutCache(NEW), () => true, tagId, () => "---\ntitle: x\n---\nsee **#record** here\n");
+  assert.equal(bold.record(NEW), true);
+});
