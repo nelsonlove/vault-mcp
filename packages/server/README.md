@@ -78,7 +78,7 @@ Phase 1 of the deployment plan (HANDOFF.md):
   this process (Phase 2). Claude does **not** support user-pasted static bearer
   tokens, so a shared secret header is not a substitute.
 
-Path safety: all filesystem access goes through `resolveInVault`, which refuses — typed `invalid_path` — a path that climbs out of the vault (`../x.md` is not folded back in; #444), an absolute path, a backslash, and a path into an ignored folder (`.obsidian`, `.trash`, `.git`, `node_modules`), and checks that no symlink leads outside `VAULT_PATH`.
+Path safety: all filesystem access goes through `resolveInVault`, which refuses — typed `invalid_path` — a path that climbs out of the vault (`../x.md` is not folded back in; #444), an absolute path, a backslash, a path into an ignored folder (`.obsidian`, `.trash`, `.git`, `node_modules`), and any path segment that starts with `.` (a hidden folder or file is not part of the vault, as in Obsidian; #684). It also checks the real path through any symlink: one that leads outside `VAULT_PATH` or into a hidden or ignored folder is refused, and so are a dangling symlink and a symlink loop. Listing, search and the index skip the same names and never go through a symlink, so they agree with reads.
 
 ## Remote front: connection profiles, rate limit, request log
 

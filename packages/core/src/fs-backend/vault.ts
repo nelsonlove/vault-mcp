@@ -59,8 +59,6 @@ function isWithin(root: string, abs: string): boolean {
   return abs === root || abs.startsWith(rootWithSep);
 }
 
-// Folders we never traverse or expose.
-
 
 // Cap on bytes we'll return for a single note / total search payload, to protect
 // the agent's context window. Tune as needed.
@@ -660,8 +658,7 @@ class VaultImpl {
     const folders: Array<{ path: string; note_count: number }> = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith(".")) continue;
-      if (["node_modules"].includes(entry.name)) continue;
+      if (isHiddenOrIgnored(entry.name)) continue;
       const childAbs = path.join(baseAbs, entry.name);
       const counter: string[] = [];
       await walkDir(childAbs, counter);

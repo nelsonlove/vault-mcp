@@ -4,6 +4,7 @@ import { vaultRoot } from "./vault.js";
 import type { FrontmatterValue, ResolveResult, OutlinkEntry } from "../vault-backend.js";
 import { leadingFrontmatterBlock, stripLeadingFrontmatter } from "../accept-guard.js";
 import { fsJdModel, type FsJdModel } from "./schemes-env.js";
+import { isHiddenOrIgnored, isSymlink } from "./path-rules.js";
 
 /**
  * In-memory index of the vault.
@@ -29,8 +30,6 @@ import { fsJdModel, type FsJdModel } from "./schemes-env.js";
  * vault.ts). The `IndexStore` class provides per-instance state for use by
  * FilesystemBackend.
  */
-
-import { isHiddenOrIgnored } from "./path-rules.js";
 
 export type IndexStatus = "indexing" | "ready" | "error";
 
@@ -697,6 +696,18 @@ export function getIndexedFrontmatter(notePath: string): Record<string, Frontmat
 export function applyAddOrChange(absPath: string): Promise<void> {
   return enqueueMutation(async () => {
     if (state.status !== "ready") return;
+    // Checked inside the queued work, just before the read: a note that is a
+    // symlink now is not read through the link, and its old entry goes (#684).
+    if (isSymlink(absPath)) {
+      const relPath = path.relative(vaultRoot(), absPath).split(path.sep).join("/");
+      const old = state.byPath.get(relPath);
+      if (old) {
+        _removeFromForwardMaps(state, old);
+        _recomputeAllBacklinks(state);
+        state.lastBuiltAt = new Date().toISOString();
+      }
+      return;
+    }
     let newNote: IndexedNote;
     try {
       newNote = await _parseNoteFromDisk(vaultRoot(), absPath);
