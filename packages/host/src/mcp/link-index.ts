@@ -8,8 +8,10 @@
 // So every host road that asks the index who links a note asks here, and no
 // host source calls `getBacklinksForFile` (pinned in read-boundary.test.mjs).
 // `obsidian_get_backlinks` answers from this alone, so it refuses until the
-// index covers every note (linkIndexReady). The fast move finds links from
-// note TEXT and uses this only as a cross-check, so it does not wait for that.
+// index covers every note (linkIndexReady). The fast move finds candidate notes
+// through Obsidian's parse of each note with a current cache entry and reads the
+// others as text (#675), takes the links from the text of the notes it reads,
+// and uses this only as a cross-check, so it does not wait for that.
 //
 // What the index does not hold: links from `.canvas` files (native backlinks
 // never listed them; Advanced Metadata Cache adds them), and links in a note

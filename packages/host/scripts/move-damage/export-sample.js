@@ -36,6 +36,9 @@
       links: (c.links || []).map(map),
       embeds: (c.embeds || []).map(map),
       frontmatterLinks: (c.frontmatterLinks || []).map((l) => ({ key: l.key, link: l.link, original: l.original, to: res(l.link.split("#")[0]) })),
+      // What the move's find step reads besides the links (#675): the parsed properties, and whether the note has a properties block at all (a block Obsidian could not parse leaves no properties).
+      frontmatter: c.frontmatter === undefined ? null : c.frontmatter,
+      frontmatterBlock: c.frontmatterPosition !== undefined || !!(c.sections && c.sections[0] && c.sections[0].type === "yaml"),
     };
   };
   const out = {

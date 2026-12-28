@@ -21,7 +21,10 @@
  *      every link that did not reach the target is byte-identical and in the
  *      same order; every link that reached the target now reaches the new path
  *      (the same count as before); nothing still names the old path unresolved;
- *      and the tool's own damage check reports ok.
+ *      and the tool's own damage check reports ok. One exception, counted and
+ *      capped: a note with a current index entry in which Obsidian's parse
+ *      holds no link to the target is not read (#675), so a link only the text
+ *      holds there keeps the old name.
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -180,7 +183,12 @@ function buildApp(exp, texts) {
     const e = exp.entries[p];
     if (!e) return null;
     const m = (l) => ({ link: l.link, original: l.original, position: { start: { offset: l.start }, end: { offset: l.end } } });
-    return { links: e.links.map(m), embeds: e.embeds.map(m), frontmatterLinks: e.frontmatterLinks };
+    // The properties, as the find step reads them (#675): Obsidian's own parse, from the export. An export made
+    // before #675 does not carry them, and no stand-in YAML reader here would match Obsidian's, so it is refused.
+    if (!("frontmatterBlock" in e)) throw new Error("export.json has no properties (it was made before #675): run scripts/move-damage/export-sample.js again");
+    const frontmatter = e.frontmatter ?? null;
+    const block = e.frontmatterBlock === true;
+    return { links: e.links.map(m), embeds: e.embeds.map(m), frontmatterLinks: e.frontmatterLinks, ...(frontmatter !== null ? { frontmatter } : {}), ...(block ? { frontmatterPosition: {} } : {}) };
   };
   const caches = new Map([...text.keys()].map((p) => [p, cacheOf(p)]));
   const resolvedLinks = {};
@@ -301,6 +309,18 @@ describe("moving real notes on a copy, under a write stream: no damage", { skip:
         const p = p0 === target ? to : p0;
         const newText = text.get(p);
         const oldText = p0 === mid ? midLine + snapText : snapText; // the mid-move write is expected
+        // The boundary of #675, accepted by the operator on 2026-12-17: a note whose index entry is current and in
+        // which Obsidian's parse holds NO link to the moved note is not read, so a link only this test's counter (and
+        // the package's parser) sees there, such as a wikilink whose alias bar splits a table cell, keeps the old
+        // name. Such a note must be untouched, and the links left are counted and capped in the summary.
+        // Only a note the find step truly does not read is exempt: its modelled cache entry is current, and no
+        // property string that can hold a link holds the name. Any other untouched note with a link is damage.
+        const e0 = exp.entries[p0];
+        const current = !!e0?.cache && e0.cache.mtime === e0.stat.mtime && e0.cache.size === e0.stat.size;
+        const strings = []; (function walk(v) { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (!Array.isArray(v)) strings.push(k); walk(x); } })(e0?.frontmatter ?? null);
+        const named = strings.some((v) => (v.includes("[[") || v.includes("](")) && v.toLowerCase().includes(b.toLowerCase()));
+        const beyond = p0 !== target && p0 !== mid && !sources.includes(p0) && !beforeReach.has(p0) && (pre.get(p0) ?? 0) > 0 && newText === oldText && current && !named;
+        if (beyond) { summary.beyond = (summary.beyond ?? 0) + pre.get(p0); continue; }
         assert.equal(skeleton(newText), skeleton(oldText), `${p}: text outside links changed`);
         const oldLinks = linksOf(oldText), newLinks = linksOf(newText);
         assert.equal(newLinks.length, oldLinks.length, `${p}: number of links changed`);
@@ -348,6 +368,8 @@ describe("moving real notes on a copy, under a write stream: no damage", { skip:
 
   test("summary", () => {
     const ms = summary.ms.sort((a, b) => a - b);
-    console.log(`[damage] ${summary.moves} moves, ${summary.links} links rewritten, ${summary.streamNotes} stale notes in the stream, ${summary.recordsLeft ?? 0} records left as written; move time median ${ms[Math.floor(ms.length / 2)] ?? 0} ms, max ${ms.at(-1) ?? 0} ms`);
+    console.log(`[damage] ${summary.moves} moves, ${summary.links} links rewritten, ${summary.beyond ?? 0} links left that only the text holds (the #675 boundary), ${summary.streamNotes} stale notes in the stream, ${summary.recordsLeft ?? 0} records left as written; move time median ${ms[Math.floor(ms.length / 2)] ?? 0} ms, max ${ms.at(-1) ?? 0} ms`);
+    // The boundary must stay rare: the same share the parser comparison below allows for links only the parser has.
+    assert.ok((summary.beyond ?? 0) <= summary.links * 0.002, `${summary.beyond} links left at the #675 boundary, of ${summary.links} rewritten`);
   });
 });

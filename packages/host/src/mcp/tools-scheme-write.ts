@@ -371,7 +371,7 @@ export function registerSchemeWriteTools(server: McpServer, app: App, ctx: Schem
         const hidden = firstHidden(computedPaths);
         if (hidden) return computedOutOfAllowlist(hidden);
 
-        // One read of the vault's text for the whole renumber, the name checks included, as obsidian_move_notes does (see TextCache).
+        // The notes read so far are shared by the steps of this plan (see TextCache): a note several moves must read is read once.
         const texts = new TextCache(app);
         // Every step's name is checked before ANY step runs (and before a dry run answers): a refusal on step 2 must
         // not come after step 1 has already moved the occupant away.
