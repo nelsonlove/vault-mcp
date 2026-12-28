@@ -361,6 +361,12 @@ class VaultImpl {
       if (!isWithin(this.realVaultRoot(), real)) {
         throw new InvalidPathError(`Path escapes the vault root via symlink: '${relPath}'`);
       }
+      // The typed path was checked for ignored and dot names; the real one is
+      // checked too, so a symlink inside the vault cannot lead into them (#684).
+      const realSegments = path.relative(this.realVaultRoot(), real).split(path.sep);
+      if (realSegments.some((s) => IGNORED_DIRS.has(s) || s.startsWith("."))) {
+        throw new InvalidPathError(`Path leads into a hidden or ignored folder via symlink: '${relPath}'`);
+      }
       return;
     }
   }

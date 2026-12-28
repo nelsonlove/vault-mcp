@@ -88,6 +88,18 @@ describe("resolveInVault — lexical guards", () => {
 });
 
 describe("resolveInVault — symlink escape guard", () => {
+  test("refuses a path through a symlink inside the vault that leads into a hidden or ignored folder (#684)", async () => {
+    await mkdir(path.join(tmpRoot, ".tool-cfg", "plugins"), { recursive: true });
+    await writeFile(path.join(tmpRoot, ".tool-cfg", "plugins", "data.json"), "{}", "utf8");
+    await mkdir(path.join(tmpRoot, ".obsidian"), { recursive: true });
+    await mkdir(path.join(tmpRoot, "Linked"), { recursive: true });
+    await symlink(path.join(tmpRoot, ".tool-cfg"), path.join(tmpRoot, "Linked", "cfg"));
+    await symlink(path.join(tmpRoot, ".obsidian"), path.join(tmpRoot, "Linked", "app"));
+    for (const p of ["Linked/cfg/plugins/data.json", "Linked/cfg/plugins/new.json", "Linked/app/app.json"]) {
+      assert.throws(() => vault.resolveInVault(p), (e) => e.code === "invalid_path" && /hidden or ignored folder via symlink/.test(e.message), p);
+    }
+  });
+
   test("refuses a symlinked FILE pointing outside the vault", async () => {
     const secret = path.join(outsideRoot, "secret.md");
     await writeFile(secret, "outside the vault", "utf8");
