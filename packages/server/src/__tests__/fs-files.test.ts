@@ -263,7 +263,7 @@ describe("obsidian_move_file on attachment files (VAULT_MCP_FILE_MOVE_EXTENSIONS
       ["Inbox/Two.pdf", "Inbox/Two.zip", /does not keep the extension/],
       ["Inbox/Two.pdf", "Inbox/Two.PDF", /does not keep the extension/],
       ["Notes/Index.md", "Archive/Index.md", /obsidian_move_note/],
-      ["Inbox/Two.pdf", ".hidden/Two.pdf", /^Error \[unsupported_file\]/],
+      ["Inbox/Two.pdf", ".hidden/Two.pdf", /^Error \[(unsupported_file|invalid_path)\]/],
     ] as const) {
       const r = await call(c, "obsidian_move_file", { from, to });
       assert.match(err(r), want, `${from} -> ${to}`);

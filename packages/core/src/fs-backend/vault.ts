@@ -402,6 +402,14 @@ class VaultImpl {
     if (segments.some((s) => IGNORED_DIRS.has(s))) {
       throw new InvalidPathError(`Path touches an ignored folder: '${relPath}'`);
     }
+    // Any other name that starts with "." is refused too: the index and the
+    // watcher already skip every dot name, so no note lives there, but a plain
+    // path read used to reach files the vault keeps out of view (a headless
+    // host's `.obsidian-headless/plugins/<id>/data.json`, which can hold
+    // tokens). Same rule as Obsidian's own: a dot name is not part of the vault.
+    if (segments.some((s) => s.startsWith("."))) {
+      throw new InvalidPathError(`Path touches a hidden (dot) file or folder: '${relPath}'`);
+    }
     this.assertNoSymlinkEscape(abs, relPath);
     return abs;
   }

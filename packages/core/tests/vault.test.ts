@@ -73,6 +73,14 @@ describe("resolveInVault — lexical guards", () => {
     assert.throws(() => vault.resolveInVault(".git/config"), /ignored folder/);
   });
 
+  test("refuses every other dot name: a hidden folder or file is not part of the vault", () => {
+    for (const p of [".obsidian-headless/plugins/vault-mcp/data.json", "Notes/.secret/x.md", ".env", "Notes/.hidden.md"]) {
+      assert.throws(() => vault.resolveInVault(p), (e) => e.code === "invalid_path" && /hidden \(dot\)/.test(e.message), p);
+    }
+    // A dot INSIDE a name is fine; only a leading one hides it.
+    assert.ok(vault.resolveInVault("Notes/v1.2 plan.md"));
+  });
+
   test("nonexistent nested path is allowed (writeNote creates parents)", () => {
     const abs = vault.resolveInVault("new/deeply/nested/note.md");
     assert.ok(abs.includes("nested"));
