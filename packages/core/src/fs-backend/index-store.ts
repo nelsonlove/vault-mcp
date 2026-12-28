@@ -100,6 +100,8 @@ async function walkVault(root: string, acc: string[]): Promise<void> {
     return;
   }
   for (const entry of entries) {
+    // A dot name, folder or file, is not part of the vault: resolveInVault refuses it (#684).
+    if (entry.name.startsWith(".")) continue;
     const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;

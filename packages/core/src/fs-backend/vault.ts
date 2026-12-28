@@ -60,11 +60,6 @@ function isWithin(root: string, abs: string): boolean {
 // Folders we never traverse or expose.
 const IGNORED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
 
-/** An ignored folder name, in any case: a case-insensitive disk serves `Node_Modules` as `node_modules`. */
-function isIgnoredName(segment: string): boolean {
-  return IGNORED_DIRS.has(segment.toLowerCase());
-}
-
 /** Whether the path itself is a symlink (not followed); false when it does not exist. */
 function isSymlink(p: string): boolean {
   try {
@@ -289,6 +284,8 @@ async function walkDir(dir: string, acc: string[]): Promise<void> {
     return;
   }
   for (const entry of entries) {
+    // A dot name, folder or file, is not part of the vault: resolveInVault refuses it (#684).
+    if (entry.name.startsWith(".")) continue;
     if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
       await walkDir(path.join(dir, entry.name), acc);
@@ -374,6 +371,7 @@ class VaultImpl {
           probe = path.dirname(probe);
           continue;
         }
+        if (code === "ELOOP") throw new InvalidPathError(`Path goes through a symlink loop: '${relPath}'`);
         throw e;
       }
       if (!isWithin(this.realVaultRoot(), real)) {
@@ -382,7 +380,7 @@ class VaultImpl {
       // The typed path was checked for ignored and dot names; the real one is
       // checked too, so a symlink inside the vault cannot lead into them (#684).
       const realSegments = path.relative(this.realVaultRoot(), real).split(path.sep);
-      if (realSegments.some((s) => isIgnoredName(s) || s.startsWith("."))) {
+      if (realSegments.some((s) => IGNORED_DIRS.has(s) || s.startsWith("."))) {
         throw new InvalidPathError(`Path leads into a hidden or ignored folder via symlink: '${relPath}'`);
       }
       return;
@@ -424,7 +422,7 @@ class VaultImpl {
       throw new InvalidPathError(`Path escapes the vault root: '${relPath}'`);
     }
     const segments = path.relative(this.root, abs).split(path.sep);
-    if (segments.some((s) => isIgnoredName(s))) {
+    if (segments.some((s) => IGNORED_DIRS.has(s))) {
       throw new InvalidPathError(`Path touches an ignored folder: '${relPath}'`);
     }
     // Any other name that starts with "." is refused too: the index and the

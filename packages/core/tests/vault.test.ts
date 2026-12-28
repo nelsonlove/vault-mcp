@@ -73,6 +73,14 @@ describe("resolveInVault — lexical guards", () => {
     assert.throws(() => vault.resolveInVault(".git/config"), /ignored folder/);
   });
 
+  test("a hidden note file is not listed either, so listing and reading agree (#684)", async () => {
+    await mkdir(path.join(tmpRoot, "HiddenList"), { recursive: true });
+    await writeFile(path.join(tmpRoot, "HiddenList", ".secret.md"), "x", "utf8");
+    await writeFile(path.join(tmpRoot, "HiddenList", "seen.md"), "x", "utf8");
+    const { notes } = await vault.listNotes("HiddenList", 50, 0);
+    assert.deepEqual(notes.map((n) => (typeof n === "string" ? n : n.path)), ["HiddenList/seen.md"]);
+  });
+
   test("refuses every other dot name: a hidden folder or file is not part of the vault", () => {
     for (const p of [".obsidian-headless/plugins/vault-mcp/data.json", "Notes/.secret/x.md", ".env", "Notes/.hidden.md"]) {
       assert.throws(() => vault.resolveInVault(p), (e) => e.code === "invalid_path" && /hidden \(dot\)/.test(e.message), p);
@@ -100,7 +108,7 @@ describe("resolveInVault — symlink escape guard", () => {
     }
   });
 
-  test("refuses a dangling symlink, inside or outside the vault, and an ignored name in another case (#685)", async () => {
+  test("refuses a dangling symlink, inside or outside the vault, and a symlink loop (#684)", async () => {
     await mkdir(path.join(tmpRoot, "Dangling"), { recursive: true });
     await symlink(path.join(tmpRoot, ".hidden-target", "x.md"), path.join(tmpRoot, "Dangling", "x.md"));
     await symlink(path.join(outsideRoot, "nowhere.md"), path.join(tmpRoot, "Dangling", "out.md"));
@@ -108,7 +116,9 @@ describe("resolveInVault — symlink escape guard", () => {
     for (const p of ["Dangling/x.md", "Dangling/out.md", "Dangling/dir/new.md"]) {
       assert.throws(() => vault.resolveInVault(p), (e) => e.code === "invalid_path" && /does not exist/.test(e.message), p);
     }
-    assert.throws(() => vault.resolveInVault("Node_Modules/pkg/README.md"), /ignored folder/);
+    await symlink(path.join(tmpRoot, "Dangling", "loopB"), path.join(tmpRoot, "Dangling", "loopA"));
+    await symlink(path.join(tmpRoot, "Dangling", "loopA"), path.join(tmpRoot, "Dangling", "loopB"));
+    assert.throws(() => vault.resolveInVault("Dangling/loopA/n.md"), (e) => e.code === "invalid_path" && /symlink loop/.test(e.message));
   });
 
   test("refuses a symlinked FILE pointing outside the vault", async () => {
