@@ -54,3 +54,24 @@ test("a note added through a symlinked folder or file (hidden or outside) is not
   assert.deepEqual(indexStore.searchByFrontmatter("secret", "file"), []);
   assert.deepEqual(indexStore.getBacklinks("Notes/Target.md"), ["Notes/plain.md"]);
 });
+
+test("a plain note replaced in place by a symlink drops out of the index, and its target is not read", async () => {
+  await fs.writeFile(path.join(outside, "swap.md"), "---\nsecret: swapped\n---\n");
+  const seen: string[] = [];
+  const w = await watcherMod.startVaultWatcher({ vaultRoot: tmpRoot, debounceMs: 20, onMutation: (_e, rel) => seen.push(rel) });
+  try {
+    await sleep(300);
+    await fs.writeFile(path.join(tmpRoot, "Notes", "x.md"), "---\nsecret: before\n---\n");
+    for (let i = 0; i < 50 && !seen.includes("Notes/x.md"); i++) await sleep(50);
+    assert.equal(indexStore.searchByFrontmatter("secret", "before").length, 1, "the plain note is indexed first");
+    seen.length = 0;
+    await fs.symlink(path.join(outside, "swap.md"), path.join(tmpRoot, "Notes", "x.tmp"));
+    await fs.rename(path.join(tmpRoot, "Notes", "x.tmp"), path.join(tmpRoot, "Notes", "x.md"));
+    for (let i = 0; i < 50 && !seen.includes("Notes/x.md"); i++) await sleep(50);
+    await sleep(200);
+  } finally {
+    await w.stop();
+  }
+  assert.deepEqual(indexStore.searchByFrontmatter("secret", "before"), []);
+  assert.deepEqual(indexStore.searchByFrontmatter("secret", "swapped"), []);
+});

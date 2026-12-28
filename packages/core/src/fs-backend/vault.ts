@@ -1,5 +1,6 @@
 // EXIT: none known; renew by the monthly sweep. (The dot-path and symlink refusals of resolveInVault, #684.)
-import { promises as fs, existsSync, lstatSync, realpathSync } from "node:fs";
+import { promises as fs, existsSync, realpathSync } from "node:fs";
+import { IGNORED_DIRS, isHiddenOrIgnored, isSymlink } from "./path-rules.js";
 import { assertSyncSafeName, assertSyncSafeMove } from "../sync-names.js";
 import path from "node:path";
 import type {
@@ -59,16 +60,7 @@ function isWithin(root: string, abs: string): boolean {
 }
 
 // Folders we never traverse or expose.
-const IGNORED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
 
-/** Whether the path itself is a symlink (not followed); false when it does not exist. */
-function isSymlink(p: string): boolean {
-  try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
 
 // Cap on bytes we'll return for a single note / total search payload, to protect
 // the agent's context window. Tune as needed.
@@ -285,10 +277,9 @@ async function walkDir(dir: string, acc: string[]): Promise<void> {
     return;
   }
   for (const entry of entries) {
-    // A dot name, folder or file, is not part of the vault: resolveInVault refuses it (#684).
-    if (entry.name.startsWith(".")) continue;
+    // A dot name or an ignored folder is not part of the vault: resolveInVault refuses it (#684).
+    if (isHiddenOrIgnored(entry.name)) continue;
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name)) continue;
       await walkDir(path.join(dir, entry.name), acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       acc.push(path.join(dir, entry.name));
@@ -381,7 +372,7 @@ class VaultImpl {
       // The typed path was checked for ignored and dot names; the real one is
       // checked too, so a symlink inside the vault cannot lead into them (#684).
       const realSegments = path.relative(this.realVaultRoot(), real).split(path.sep);
-      if (realSegments.some((s) => IGNORED_DIRS.has(s) || s.startsWith("."))) {
+      if (realSegments.some(isHiddenOrIgnored)) {
         throw new InvalidPathError(`Path leads into a hidden or ignored folder via symlink: '${relPath}'`);
       }
       return;

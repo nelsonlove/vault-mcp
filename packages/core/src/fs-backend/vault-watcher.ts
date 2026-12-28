@@ -1,5 +1,5 @@
 import chokidar, { FSWatcher } from "chokidar";
-import { lstatSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { applyAddOrChange, applyUnlink } from "./index-store.js";
 
@@ -49,7 +49,7 @@ import { applyAddOrChange, applyUnlink } from "./index-store.js";
  * for tight read-after-write loops or recovering from a missed event.
  */
 
-const IGNORED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
+import { isHiddenOrIgnored, isSymlink } from "./path-rules.js";
 
 export interface VaultWatcherOptions {
   /** Path to the vault root to watch (must be absolute). */
@@ -83,13 +83,18 @@ export async function startVaultWatcher(opts: VaultWatcherOptions): Promise<Vaul
     const rel = path.relative(root, absPath);
     if (!rel || rel.startsWith("..")) return true;
     const parts = rel.split(path.sep);
-    return parts.some((p) => IGNORED_DIRS.has(p) || p.startsWith("."));
+    return parts.some(isHiddenOrIgnored);
   }
 
   async function applyEvent(event: WatchEvent, absPath: string): Promise<void> {
     const rel = path.relative(root, absPath);
     try {
-      if (event === "unlink") {
+      // A note that is a symlink by the time its timer fires is not indexed,
+      // as the start-up walk skips it (#684): its target may be hidden or
+      // outside the vault, where reads are refused. Checked here, at apply
+      // time, so a plain note swapped for a link within the debounce is not
+      // read through the link, and its old entry is dropped.
+      if (event === "unlink" || isSymlink(absPath)) {
         await applyUnlink(absPath);
       } else {
         // 'add' and 'change' both route through applyAddOrChange — it looks
@@ -123,30 +128,38 @@ export async function startVaultWatcher(opts: VaultWatcherOptions): Promise<Vaul
   function onEvent(event: WatchEvent, absPath: string) {
     if (shouldIgnore(absPath)) return;
     if (!absPath.toLowerCase().endsWith(".md")) return;
-    // A symlinked note is not indexed, as the start-up walk skips it (#684):
-    // its target may be hidden or outside the vault, where reads are refused.
-    if (event !== "unlink" && isSymlink(absPath)) return;
     scheduleMutation(event, absPath);
   }
 
-  const watcher: FSWatcher = chokidar.watch(root, {
+  // chokidar is given the root's real path: with followSymlinks off it would
+  // not enter a root that is itself a symlink. Its event paths are mapped back
+  // under `root`, the spelling the index uses.
+  let watchRoot = root;
+  try {
+    watchRoot = realpathSync(root);
+  } catch {
+    /* the root is missing: chokidar reports it */
+  }
+  const underRoot = (p: string) => (watchRoot === root ? p : path.join(root, path.relative(watchRoot, p)));
+
+  const watcher: FSWatcher = chokidar.watch(watchRoot, {
     ignoreInitial: true,
     persistent: true,
     // Never descend through a symlinked folder: the start-up walk does not,
     // and its target may be hidden or outside the vault (#684).
     followSymlinks: false,
     ignored: (p: string) => {
-      const rel = path.relative(root, p);
+      const rel = path.relative(watchRoot, p);
       if (!rel) return false; // root itself
       if (rel.startsWith("..")) return true;
       const parts = rel.split(path.sep);
-      return parts.some((part) => IGNORED_DIRS.has(part) || part.startsWith("."));
+      return parts.some(isHiddenOrIgnored);
     },
   });
 
-  watcher.on("add", (p) => onEvent("add", p));
-  watcher.on("change", (p) => onEvent("change", p));
-  watcher.on("unlink", (p) => onEvent("unlink", p));
+  watcher.on("add", (p) => onEvent("add", underRoot(p)));
+  watcher.on("change", (p) => onEvent("change", underRoot(p)));
+  watcher.on("unlink", (p) => onEvent("unlink", underRoot(p)));
   watcher.on("error", (err) => {
     console.error(`watcher: error — ${err instanceof Error ? err.message : String(err)}`);
   });
@@ -169,11 +182,3 @@ export async function startVaultWatcher(opts: VaultWatcherOptions): Promise<Vaul
   };
 }
 
-/** Whether the path itself is a symlink (not followed); false when it is gone. */
-function isSymlink(p: string): boolean {
-  try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}

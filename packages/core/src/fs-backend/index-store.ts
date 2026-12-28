@@ -30,7 +30,7 @@ import { fsJdModel, type FsJdModel } from "./schemes-env.js";
  * FilesystemBackend.
  */
 
-const IGNORED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
+import { isHiddenOrIgnored } from "./path-rules.js";
 
 export type IndexStatus = "indexing" | "ready" | "error";
 
@@ -100,11 +100,10 @@ async function walkVault(root: string, acc: string[]): Promise<void> {
     return;
   }
   for (const entry of entries) {
-    // A dot name, folder or file, is not part of the vault: resolveInVault refuses it (#684).
-    if (entry.name.startsWith(".")) continue;
+    // A dot name or an ignored folder is not part of the vault: resolveInVault refuses it (#684).
+    if (isHiddenOrIgnored(entry.name)) continue;
     const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name)) continue;
       await walkVault(full, acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       acc.push(full);
