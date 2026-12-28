@@ -30,7 +30,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { installObsidianStub, TFile, parseYaml } from "./obsidian-stub.mjs";
+import { installObsidianStub, TFile } from "./obsidian-stub.mjs";
 
 const DIR = process.env.VAULT_MCP_DAMAGE_DIR;
 const ready = DIR && fs.existsSync(path.join(DIR, "export.json"));
@@ -183,14 +183,11 @@ function buildApp(exp, texts) {
     const e = exp.entries[p];
     if (!e) return null;
     const m = (l) => ({ link: l.link, original: l.original, position: { start: { offset: l.start }, end: { offset: l.end } } });
-    // The properties, as the find step reads them (#675). A newer export carries Obsidian's own; for an older one they are parsed from the copied text, and a block that does not parse leaves none, as in Obsidian.
-    let frontmatter = e.frontmatter ?? null;
-    let block = e.frontmatterBlock === true;
-    if (!("frontmatterBlock" in e)) {
-      const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.get(p) ?? "");
-      block = fm !== null;
-      if (fm) { try { const y = parseYaml(fm[1]); frontmatter = y && typeof y === "object" ? y : null; } catch { frontmatter = null; } }
-    }
+    // The properties, as the find step reads them (#675): Obsidian's own parse, from the export. An export made
+    // before #675 does not carry them, and no stand-in YAML reader here would match Obsidian's, so it is refused.
+    if (!("frontmatterBlock" in e)) throw new Error("export.json has no properties (it was made before #675): run scripts/move-damage/export-sample.js again");
+    const frontmatter = e.frontmatter ?? null;
+    const block = e.frontmatterBlock === true;
     return { links: e.links.map(m), embeds: e.embeds.map(m), frontmatterLinks: e.frontmatterLinks, ...(frontmatter !== null ? { frontmatter } : {}), ...(block ? { frontmatterPosition: {} } : {}) };
   };
   const caches = new Map([...text.keys()].map((p) => [p, cacheOf(p)]));
@@ -316,7 +313,13 @@ describe("moving real notes on a copy, under a write stream: no damage", { skip:
         // which Obsidian's parse holds NO link to the moved note is not read, so a link only this test's counter (and
         // the package's parser) sees there, such as a wikilink whose alias bar splits a table cell, keeps the old
         // name. Such a note must be untouched, and the links left are counted and capped in the summary.
-        const beyond = p0 !== target && p0 !== mid && !sources.includes(p0) && !beforeReach.has(p0) && (pre.get(p0) ?? 0) > 0 && newText === oldText;
+        // Only a note the find step truly does not read is exempt: its modelled cache entry is current, and no
+        // property string that can hold a link holds the name. Any other untouched note with a link is damage.
+        const e0 = exp.entries[p0];
+        const current = !!e0?.cache && e0.cache.mtime === e0.stat.mtime && e0.cache.size === e0.stat.size;
+        const strings = []; (function walk(v) { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (!Array.isArray(v)) strings.push(k); walk(x); } })(e0?.frontmatter ?? null);
+        const named = strings.some((v) => (v.includes("[[") || v.includes("](")) && v.toLowerCase().includes(b.toLowerCase()));
+        const beyond = p0 !== target && p0 !== mid && !sources.includes(p0) && !beforeReach.has(p0) && (pre.get(p0) ?? 0) > 0 && newText === oldText && current && !named;
         if (beyond) { summary.beyond = (summary.beyond ?? 0) + pre.get(p0); continue; }
         assert.equal(skeleton(newText), skeleton(oldText), `${p}: text outside links changed`);
         const oldLinks = linksOf(oldText), newLinks = linksOf(newText);

@@ -14,8 +14,9 @@
 //      current is asked through Obsidian's own parse of it (#675; Nelson,
 //      2026-12-16: "we should use obsidian's APIs instead of rewriting them
 //      where we can do so without losing functionality"): it is read only when
-//      a parsed link resolves to the note or its properties hold the note's
-//      name (a link inside a longer property string is not a property link).
+//      a parsed link resolves to the note or a property string that can hold a
+//      link holds the note's name (a link inside a longer property string is
+//      not a property link).
 //      A note whose cache entry is NOT current is read as text, as every note
 //      was before: a note written moments before (the risk the ruling named)
 //      is found like any other. Every note that is read is parsed by
@@ -102,8 +103,10 @@ export interface MoveWithLinksOptions {
    */
   ownLinks?: boolean;
   /**
-   * The name the find step looks for in a note's text before it parses the note. Default: the
-   * file's basename (a note is linked as `[[Plan]]`). An attachment is linked by its full name with
+   * The name the find step tests for (#675): on the property strings of a note whose cache entry
+   * is current, and on the text of a note that is read for it. A note in which Obsidian's parse
+   * holds a link to the file is a candidate with no name test. Default: the file's basename (a
+   * note is linked as `[[Plan]]`). An attachment is linked by its full name with
    * the extension (`![[Scan.pdf]]`), so a move of one passes `file.name`: a note that only says
    * "scan" is then not parsed (#594 review 1). Encoded forms are matched as for the basename.
    */
@@ -172,25 +175,33 @@ interface ParsedNote {
 }
 
 /**
- * The text of a note's parsed properties, keys and values, one per line, for the
- * name test. Null when the properties cannot stand in for the text as written:
- * they are not a mapping, or a list holds a list. An unquoted `key: [[A, B]]` is
- * YAML for a list in a list, which splits the name and may turn a part into a
- * number, so only the text can say whether it names the note.
+ * The property keys and string values of a parsed note that can hold a link, one
+ * per line, for the name test. The parser reads a link only as `[[…]]` or as
+ * `[…](…)` (the two forms in link-rewrite.ts), so a key or a string without `[[`
+ * or `](` cannot hold one and is left out: without that, a note named `Status`
+ * or `Task` would match the `status:` key or a `task` tag of nearly every note,
+ * and a move of it would read the whole vault again (#675 review 4). A value
+ * that is not a string (a number, a date, a boolean) cannot hold a link either.
+ *
+ * Null when the properties cannot stand in for the text as written: they are not
+ * a mapping, or a list holds a list. An unquoted `key: [[A, B]]` is YAML for a
+ * list in a list, which splits the name and may turn a part into a number, so
+ * only the text can say whether it names the note.
  */
 function propertiesText(frontmatter: unknown): string | null {
   if (typeof frontmatter !== "object" || frontmatter === null || Array.isArray(frontmatter)) return null;
   const out: string[] = [];
+  const keep = (v: string) => { if (v.includes("[[") || v.includes("](")) out.push(v); };
   const walk = (v: unknown, inList: boolean): boolean => {
     if (Array.isArray(v)) {
       if (inList) return false;
       return v.every((x) => walk(x, true));
     }
     if (typeof v === "object" && v !== null) {
-      for (const [k, x] of Object.entries(v as Record<string, unknown>)) { out.push(k); if (!walk(x, false)) return false; }
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) { keep(k); if (!walk(x, false)) return false; }
       return true;
     }
-    if (v !== null && v !== undefined) out.push(String(v));
+    if (typeof v === "string") keep(v);
     return true;
   };
   return walk(frontmatter, false) ? lower(out.join("\n")) : null;
@@ -211,8 +222,9 @@ function propertiesText(frontmatter: unknown): string | null {
  *   `file` now. The caller reads the text and takes the links from it; it does
  *   not also ask for the note's name in the text, because a link can be written
  *   in a form no needle has (`%28` for a parenthesis).
- * - `"name"`: the note's properties hold the note's name (a link inside a longer
- *   property string is not a property link, so Obsidian does not list it). The
+ * - `"name"`: a property string that can hold a link (`propertiesText`) holds the
+ *   note's name (a link inside a longer property string is not a property link,
+ *   so Obsidian does not list it). The
  *   caller reads the text and looks, as before.
  * - `false`: none of these. The note is not read.
  *

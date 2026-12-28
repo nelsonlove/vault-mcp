@@ -327,6 +327,29 @@ describe("moveWithLinks", () => {
     assert.equal(r.ok, true, JSON.stringify(r));
   });
 
+  test("#675 review 4: a note with a common name does not make every note a candidate: only a property string that can hold a link is tested for the name", async () => {
+    const notes = { "A/Status.md": "x\n", "S/Links.md": "---\ndescription: \"see [[Status]] for the states\"\n---\nb\n", "S/Md.md": "---\nsource: \"[the states](../A/Status.md)\"\n---\nb\n" };
+    // Every other note has the name as a key, as a plain value and as a tag, and links nothing.
+    for (let i = 0; i < 30; i++) notes[`Z/N${i}.md`] = `---\nstatus: draft\nkind: Status\ntags: [status, task]\nn: ${i}\n---\nbody ${i}\n`;
+    const { app, text } = fakeApp(notes);
+    const read = [];
+    const cachedRead = app.vault.cachedRead;
+    app.vault.cachedRead = async (f) => { read.push(f.path); return cachedRead(f); };
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Status.md"), "B/States.md");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(text.get("S/Links.md"), "---\ndescription: \"see [[States]] for the states\"\n---\nb\n");
+    assert.ok(text.get("S/Md.md").includes("States.md"), text.get("S/Md.md"));
+    assert.deepEqual([...new Set(read)].sort(), ["A/Status.md", "S/Links.md", "S/Md.md"], "the 30 notes with a status key were not read");
+  });
+
+  test("#675 review 4: a property KEY that holds a link is tested for the name too", async () => {
+    const { app, text } = fakeApp({ "A/Old.md": "x\n", "S/Key.md": "---\n\"[[Old]]\": yes\n---\nb\n" });
+    app.metadataCache.getFileCache = (f) => (f.path === "S/Key.md" ? { frontmatter: { "[[Old]]": "yes" }, frontmatterPosition: {} } : null);
+    const r = await moveWithLinks(app, app.vault.getAbstractFileByPath("A/Old.md"), "B/New.md");
+    assert.equal(text.get("S/Key.md"), "---\n\"[[New]]\": yes\n---\nb\n");
+    assert.equal(r.ok, true, JSON.stringify(r));
+  });
+
   test("#675: a parsed note whose shape cannot be read (a link entry with no link text) is read as text, never skipped", async () => {
     const { app, text } = fakeApp(
       { "A/Old.md": "x\n", "S/Odd.md": "a [[Old]]\n" },
