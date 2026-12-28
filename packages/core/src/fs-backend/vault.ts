@@ -1,3 +1,4 @@
+// EXIT: none known; renew by the monthly sweep. (The dot-path and symlink refusals of resolveInVault, #684.)
 import { promises as fs, existsSync, lstatSync, realpathSync } from "node:fs";
 import { assertSyncSafeName, assertSyncSafeMove } from "../sync-names.js";
 import path from "node:path";
@@ -287,7 +288,7 @@ async function walkDir(dir: string, acc: string[]): Promise<void> {
     // A dot name, folder or file, is not part of the vault: resolveInVault refuses it (#684).
     if (entry.name.startsWith(".")) continue;
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+      if (IGNORED_DIRS.has(entry.name)) continue;
       await walkDir(path.join(dir, entry.name), acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       acc.push(path.join(dir, entry.name));

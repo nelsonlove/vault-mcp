@@ -1,4 +1,5 @@
 import chokidar, { FSWatcher } from "chokidar";
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import { applyAddOrChange, applyUnlink } from "./index-store.js";
 
@@ -122,12 +123,18 @@ export async function startVaultWatcher(opts: VaultWatcherOptions): Promise<Vaul
   function onEvent(event: WatchEvent, absPath: string) {
     if (shouldIgnore(absPath)) return;
     if (!absPath.toLowerCase().endsWith(".md")) return;
+    // A symlinked note is not indexed, as the start-up walk skips it (#684):
+    // its target may be hidden or outside the vault, where reads are refused.
+    if (event !== "unlink" && isSymlink(absPath)) return;
     scheduleMutation(event, absPath);
   }
 
   const watcher: FSWatcher = chokidar.watch(root, {
     ignoreInitial: true,
     persistent: true,
+    // Never descend through a symlinked folder: the start-up walk does not,
+    // and its target may be hidden or outside the vault (#684).
+    followSymlinks: false,
     ignored: (p: string) => {
       const rel = path.relative(root, p);
       if (!rel) return false; // root itself
@@ -160,4 +167,13 @@ export async function startVaultWatcher(opts: VaultWatcherOptions): Promise<Vaul
       await watcher.close();
     },
   };
+}
+
+/** Whether the path itself is a symlink (not followed); false when it is gone. */
+function isSymlink(p: string): boolean {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }

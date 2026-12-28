@@ -104,7 +104,7 @@ async function walkVault(root: string, acc: string[]): Promise<void> {
     if (entry.name.startsWith(".")) continue;
     const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+      if (IGNORED_DIRS.has(entry.name)) continue;
       await walkVault(full, acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       acc.push(full);
