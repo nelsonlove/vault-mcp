@@ -1,4 +1,6 @@
+// EXIT: none known; renew by the monthly sweep. (The dot-path and symlink refusals of resolveInVault, #684.)
 import { promises as fs, existsSync, realpathSync } from "node:fs";
+import { IGNORED_DIRS, isHiddenOrIgnored, isSymlink } from "./path-rules.js";
 import { assertSyncSafeName, assertSyncSafeMove } from "../sync-names.js";
 import path from "node:path";
 import type {
@@ -57,8 +59,6 @@ function isWithin(root: string, abs: string): boolean {
   return abs === root || abs.startsWith(rootWithSep);
 }
 
-// Folders we never traverse or expose.
-const IGNORED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
 
 // Cap on bytes we'll return for a single note / total search payload, to protect
 // the agent's context window. Tune as needed.
@@ -275,8 +275,9 @@ async function walkDir(dir: string, acc: string[]): Promise<void> {
     return;
   }
   for (const entry of entries) {
+    // A dot name or an ignored folder is not part of the vault: resolveInVault refuses it (#684).
+    if (isHiddenOrIgnored(entry.name)) continue;
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
       await walkDir(path.join(dir, entry.name), acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       acc.push(path.join(dir, entry.name));
@@ -339,9 +340,10 @@ class VaultImpl {
 
   /**
    * Refuse paths whose on-disk resolution (following symlinks) lands outside
-   * the vault root. For not-yet-existing paths, walk up to the deepest
-   * existing ancestor and check THAT — catching writes routed through a
-   * symlinked directory.
+   * the vault root, or in a hidden (dot) or ignored folder. For not-yet-existing
+   * paths, walk up to the deepest existing ancestor and check THAT — catching
+   * writes routed through a symlinked directory. A dangling symlink on the way
+   * is refused: its target cannot be checked, and a write would follow it.
    */
   private assertNoSymlinkEscape(abs: string, relPath: string): void {
     let probe = abs;
@@ -352,14 +354,24 @@ class VaultImpl {
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (code === "ENOENT" || code === "ENOTDIR") {
+          if (isSymlink(probe)) {
+            throw new InvalidPathError(`Path goes through a symlink whose target does not exist: '${relPath}'`);
+          }
           if (probe === this.root) return;
           probe = path.dirname(probe);
           continue;
         }
+        if (code === "ELOOP") throw new InvalidPathError(`Path goes through a symlink loop: '${relPath}'`);
         throw e;
       }
       if (!isWithin(this.realVaultRoot(), real)) {
         throw new InvalidPathError(`Path escapes the vault root via symlink: '${relPath}'`);
+      }
+      // The typed path was checked for ignored and dot names; the real one is
+      // checked too, so a symlink inside the vault cannot lead into them (#684).
+      const realSegments = path.relative(this.realVaultRoot(), real).split(path.sep);
+      if (realSegments.some(isHiddenOrIgnored)) {
+        throw new InvalidPathError(`Path leads into a hidden or ignored folder via symlink: '${relPath}'`);
       }
       return;
     }
@@ -368,7 +380,8 @@ class VaultImpl {
   /**
    * Resolve a vault-relative path to an absolute path, refusing anything that
    * escapes the vault root (e.g. "../../etc/passwd"), follows a symlink out of
-   * it, or hits an ignored folder.
+   * it or into a hidden or ignored folder, goes through a dangling symlink,
+   * hits an ignored folder, or has any segment that starts with "." (#684).
    */
   resolveInVault(relPath: string): string {
     // The retired `<id>:<address>` path syntax (`jd:06.11`) is refused for
@@ -401,6 +414,14 @@ class VaultImpl {
     const segments = path.relative(this.root, abs).split(path.sep);
     if (segments.some((s) => IGNORED_DIRS.has(s))) {
       throw new InvalidPathError(`Path touches an ignored folder: '${relPath}'`);
+    }
+    // Any other name that starts with "." is refused too: the index and the
+    // watcher already skip every dot name, so no note lives there, but a plain
+    // path read used to reach files the vault keeps out of view (a headless
+    // host's `.obsidian-headless/plugins/<id>/data.json`, which can hold
+    // tokens). Same rule as Obsidian's own: a dot name is not part of the vault.
+    if (segments.some((s) => s.startsWith("."))) {
+      throw new InvalidPathError(`Path touches a hidden (dot) file or folder: '${relPath}'`);
     }
     this.assertNoSymlinkEscape(abs, relPath);
     return abs;
@@ -637,8 +658,7 @@ class VaultImpl {
     const folders: Array<{ path: string; note_count: number }> = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith(".")) continue;
-      if (["node_modules"].includes(entry.name)) continue;
+      if (isHiddenOrIgnored(entry.name)) continue;
       const childAbs = path.join(baseAbs, entry.name);
       const counter: string[] = [];
       await walkDir(childAbs, counter);
