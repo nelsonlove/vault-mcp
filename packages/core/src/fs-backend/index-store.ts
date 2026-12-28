@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { vaultRoot } from "./vault.js";
+import { resolveInVault, vaultRoot } from "./vault.js";
 import type { FrontmatterValue, ResolveResult, OutlinkEntry } from "../vault-backend.js";
 import { leadingFrontmatterBlock, stripLeadingFrontmatter } from "../accept-guard.js";
 import { fsJdModel, type FsJdModel } from "./schemes-env.js";
@@ -697,9 +697,11 @@ export function applyAddOrChange(absPath: string): Promise<void> {
   return enqueueMutation(async () => {
     if (state.status !== "ready") return;
     // Checked inside the queued work, just before the read: a note that is a
-    // symlink now is not read through the link, and its old entry goes (#684).
-    if (isSymlink(absPath)) {
-      const relPath = path.relative(vaultRoot(), absPath).split(path.sep).join("/");
+    // symlink now, or whose path the resolver refuses now (a folder above it
+    // swapped for a link into a hidden folder or out of the vault), is not
+    // read, and its old entry goes (#684).
+    const relPath = path.relative(vaultRoot(), absPath).split(path.sep).join("/");
+    if (isSymlink(absPath) || !resolvesInVault(relPath)) {
       const old = state.byPath.get(relPath);
       if (old) {
         _removeFromForwardMaps(state, old);
@@ -846,5 +848,15 @@ export class IndexStore {
       _recomputeAllBacklinks(this._state);
       this._state.lastBuiltAt = new Date().toISOString();
     });
+  }
+}
+
+/** Whether the resolver accepts the path now (its real path is inside the vault and not hidden). */
+function resolvesInVault(relPath: string): boolean {
+  try {
+    resolveInVault(relPath);
+    return true;
+  } catch {
+    return false;
   }
 }

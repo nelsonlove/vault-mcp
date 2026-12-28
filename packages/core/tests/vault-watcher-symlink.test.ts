@@ -75,3 +75,32 @@ test("a plain note replaced in place by a symlink drops out of the index, and it
   assert.deepEqual(indexStore.searchByFrontmatter("secret", "before"), []);
   assert.deepEqual(indexStore.searchByFrontmatter("secret", "swapped"), []);
 });
+
+test("a folder swapped at once for a link into a hidden folder does not bring hidden notes into the index", async () => {
+  await fs.mkdir(path.join(tmpRoot, "F"));
+  await fs.writeFile(path.join(tmpRoot, "F", "f.md"), "plain\n");
+  await fs.mkdir(path.join(tmpRoot, ".hidden2"));
+  await fs.writeFile(path.join(tmpRoot, ".hidden2", "s.md"), "---\nsecret: folderswap\n---\n[[Target]]\n");
+  await indexStore.buildIndex();
+  const seen: string[] = [];
+  const w = await watcherMod.startVaultWatcher({ vaultRoot: tmpRoot, debounceMs: 20, onMutation: (_e, rel) => seen.push(rel) });
+  try {
+    await sleep(300);
+    await fs.rename(path.join(tmpRoot, "F"), path.join(tmpRoot, "F-old"));
+    await fs.symlink(path.join(tmpRoot, ".hidden2"), path.join(tmpRoot, "F"));
+    await sleep(800);
+  } finally {
+    await w.stop();
+  }
+  assert.deepEqual(indexStore.searchByFrontmatter("secret", "folderswap"), []);
+  assert.ok(!indexStore.getBacklinks("Notes/Target.md").includes("F/s.md"));
+});
+
+test("the queued index read refuses a note under a folder that is now a link into a hidden folder", async () => {
+  await fs.mkdir(path.join(tmpRoot, ".hidden3"));
+  await fs.writeFile(path.join(tmpRoot, ".hidden3", "q.md"), "---\nsecret: queued\n---\n");
+  await fs.symlink(path.join(tmpRoot, ".hidden3"), path.join(tmpRoot, "G"));
+  await indexStore.buildIndex();
+  await indexStore.applyAddOrChange(path.join(tmpRoot, "G", "q.md"));
+  assert.deepEqual(indexStore.searchByFrontmatter("secret", "queued"), []);
+});
