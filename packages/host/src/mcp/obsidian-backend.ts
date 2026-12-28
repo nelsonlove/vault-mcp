@@ -34,7 +34,7 @@ import { assertCreateName, assertMoveName } from "./name-checks.js";
 import { moveWithLinks, type LinkCheck } from "./move-with-links.js";
 import { recordTest, type RecordRules } from "./records.js";
 import { indexedLinkers, linkIndexReady, LinkIndexLoadingError } from "./link-index.js";
-import { TFile, TFolder, getAllTags, type App } from "obsidian";
+import { TFile, TFolder, getAllTags, parseYaml, type App } from "obsidian";
 import {
   CHARACTER_LIMIT,
   assertNotTruncatedRead,
@@ -53,7 +53,7 @@ import {
   applyFileEdit,
   planReplaceText,
 } from "@vault-mcp/core";
-import { sectionIn, assertNotH1Replace, lineEndingOf } from "@vault-mcp/core";
+import { sectionIn, assertNotH1Replace, lineEndingOf, frontmatterOf } from "@vault-mcp/core";
 import { noteStructure, writeIfUnchanged, type MetadataSource, type WriteTarget } from "./note-structure.js";
 import { AcceptForbiddenError, acceptTransitionReason } from "./write-notes-compose.js";
 import type {
@@ -457,7 +457,9 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
   // ── index management ────────────────────────────────────────────────────────
 
   async forceReindex(): Promise<void> {
-    // No-op: Obsidian's metadata cache is always live; there is no index to rebuild.
+    // No-op: the plugin keeps no index of its own, and this does not ask the
+    // host to re-read any file. On a host whose metadata cache is stale (#679)
+    // it changes nothing.
   }
 
   // ── frontmatter ─────────────────────────────────────────────────────────────
@@ -473,13 +475,27 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
     if (!(file instanceof TFile)) throw new Error(`not found: ${relPath}`);
 
     if (op === "get") {
-      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-      return { value: fm ? fm[key] : undefined };
+      // #679: an empty cache must not read as "no such key" for a note that has
+      // it. A READ parses leniently and never throws: the write guard's strict
+      // parser (diskFrontmatter) is for set and delete only.
+      const cache = this.app.metadataCache.getFileCache(file);
+      let fm: Record<string, unknown> | null | undefined = cache?.frontmatter;
+      if (!cache) {
+        try {
+          fm = frontmatterOf(await this.app.vault.read(file), parseYaml);
+        } catch {
+          fm = null;
+        }
+      }
+      return { value: fm ? (fm[key] as FrontmatterEditValue | undefined) : undefined };
     }
 
     if (op === "set") {
       if (value === undefined) throw new Error("`value` is required for op='set'");
-      const beforeFm = this.app.metadataCache.getFileCache(file)?.frontmatter ?? null;
+      // #679: the cache can be empty for a note that exists (just created, or a
+      // host whose cache does not index it); read the note itself then, so the
+      // guard judges the real before-state rather than "no frontmatter".
+      const beforeFm = await this.cachedOrDiskFrontmatter(file, relPath);
       // Accept-forbidden guard over the RESULTING frontmatter (before with this
       // one field set): setting acceptance-status=accepted or an accepted-* field
       // is rejected unless the note already held that exact value.
@@ -500,7 +516,9 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
     // accepted family is untouched: the floor's rule only inspects the RESULT's
     // keys, so deleting an accepted-* field stays allowed exactly as before.
     {
-      const beforeFm = this.app.metadataCache.getFileCache(file)?.frontmatter ?? null;
+      // #679: with an empty cache this check used to be skipped, so a delete of
+      // a protected property went through unchecked; read the note itself.
+      const beforeFm = await this.cachedOrDiskFrontmatter(file, relPath);
       if (beforeFm && Object.prototype.hasOwnProperty.call(beforeFm, key)) {
         const afterFm: Record<string, unknown> = { ...beforeFm };
         delete afterFm[key];
@@ -515,6 +533,18 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
       delete fm[key];
     });
     return { previous, existed };
+  }
+
+  /**
+   * The note's frontmatter from the metadata cache; only when the cache has NO
+   * entry for the file (#679: just created, or a host whose cache does not
+   * index new files), the note's own text. A cache entry without frontmatter
+   * is trusted as "none", as before.
+   */
+  private async cachedOrDiskFrontmatter(file: TFile, relPath: string): Promise<Record<string, unknown> | null> {
+    const cache = this.app.metadataCache.getFileCache(file);
+    if (cache) return (cache.frontmatter as Record<string, unknown> | undefined) ?? null;
+    return this.diskFrontmatter(relPath);
   }
 
   // ── patching ─────────────────────────────────────────────────────────────────
@@ -690,8 +720,15 @@ export class ObsidianBackend implements VaultBackend, FileBackend, TextReplaceBa
       // transition check writeNote uses: introduce/change-to-accepted is
       // rejected, a genuine preserve of an existing accepted still passes.
       const before = await this.app.vault.read(existing);
-      await this.guardWrittenContent(relPath, before + content);
-      await this.app.vault.append(existing, content);
+      // #682: the host's vault.append joins the texts with nothing between
+      // them, so a note that ends on its closing `---` fence with no line
+      // break lost the fence (`---\nrecord: true\n---x`): its frontmatter,
+      // and a `record: true` with it, was gone through the one tool the record
+      // guard lets through. Start the appended text on a new line when the
+      // note does not already end with one. An empty note stays as before.
+      const sep = before.length > 0 && !/[\r\n]$/.test(before) ? "\n" : "";
+      await this.guardWrittenContent(relPath, before + sep + content);
+      await this.app.vault.append(existing, sep + content);
       return { path: relPath, created: false };
     }
     // Creating the note: the appended content IS the whole note, so its own

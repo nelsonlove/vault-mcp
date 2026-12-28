@@ -1,9 +1,10 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { vaultRoot } from "./vault.js";
+import { resolveInVault, vaultRoot } from "./vault.js";
 import type { FrontmatterValue, ResolveResult, OutlinkEntry } from "../vault-backend.js";
 import { leadingFrontmatterBlock, stripLeadingFrontmatter } from "../accept-guard.js";
 import { fsJdModel, type FsJdModel } from "./schemes-env.js";
+import { isHiddenOrIgnored, isSymlink } from "./path-rules.js";
 
 /**
  * In-memory index of the vault.
@@ -29,8 +30,6 @@ import { fsJdModel, type FsJdModel } from "./schemes-env.js";
  * vault.ts). The `IndexStore` class provides per-instance state for use by
  * FilesystemBackend.
  */
-
-const IGNORED_DIRS = new Set([".obsidian", ".trash", ".git", "node_modules"]);
 
 export type IndexStatus = "indexing" | "ready" | "error";
 
@@ -100,9 +99,10 @@ async function walkVault(root: string, acc: string[]): Promise<void> {
     return;
   }
   for (const entry of entries) {
+    // A dot name or an ignored folder is not part of the vault: resolveInVault refuses it (#684).
+    if (isHiddenOrIgnored(entry.name)) continue;
     const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
       await walkVault(full, acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       acc.push(full);
@@ -696,6 +696,20 @@ export function getIndexedFrontmatter(notePath: string): Record<string, Frontmat
 export function applyAddOrChange(absPath: string): Promise<void> {
   return enqueueMutation(async () => {
     if (state.status !== "ready") return;
+    // Checked inside the queued work, just before the read: a note that is a
+    // symlink now, or whose path the resolver refuses now (a folder above it
+    // swapped for a link into a hidden folder or out of the vault), is not
+    // read, and its old entry goes (#684).
+    const relPath = path.relative(vaultRoot(), absPath).split(path.sep).join("/");
+    if (isSymlink(absPath) || !resolvesInVault(relPath)) {
+      const old = state.byPath.get(relPath);
+      if (old) {
+        _removeFromForwardMaps(state, old);
+        _recomputeAllBacklinks(state);
+        state.lastBuiltAt = new Date().toISOString();
+      }
+      return;
+    }
     let newNote: IndexedNote;
     try {
       newNote = await _parseNoteFromDisk(vaultRoot(), absPath);
@@ -834,5 +848,15 @@ export class IndexStore {
       _recomputeAllBacklinks(this._state);
       this._state.lastBuiltAt = new Date().toISOString();
     });
+  }
+}
+
+/** Whether the resolver accepts the path now (its real path is inside the vault and not hidden). */
+function resolvesInVault(relPath: string): boolean {
+  try {
+    resolveInVault(relPath);
+    return true;
+  } catch {
+    return false;
   }
 }
