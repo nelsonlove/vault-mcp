@@ -100,6 +100,17 @@ describe("resolveInVault — symlink escape guard", () => {
     }
   });
 
+  test("refuses a dangling symlink, inside or outside the vault, and an ignored name in another case (#685)", async () => {
+    await mkdir(path.join(tmpRoot, "Dangling"), { recursive: true });
+    await symlink(path.join(tmpRoot, ".hidden-target", "x.md"), path.join(tmpRoot, "Dangling", "x.md"));
+    await symlink(path.join(outsideRoot, "nowhere.md"), path.join(tmpRoot, "Dangling", "out.md"));
+    await symlink(path.join(tmpRoot, "no-such-dir"), path.join(tmpRoot, "Dangling", "dir"));
+    for (const p of ["Dangling/x.md", "Dangling/out.md", "Dangling/dir/new.md"]) {
+      assert.throws(() => vault.resolveInVault(p), (e) => e.code === "invalid_path" && /does not exist/.test(e.message), p);
+    }
+    assert.throws(() => vault.resolveInVault("Node_Modules/pkg/README.md"), /ignored folder/);
+  });
+
   test("refuses a symlinked FILE pointing outside the vault", async () => {
     const secret = path.join(outsideRoot, "secret.md");
     await writeFile(secret, "outside the vault", "utf8");
